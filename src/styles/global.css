@@ -575,6 +575,12 @@ body.nav-anim .redo-btn {
   pointer-events: none;
 }
 
+/* concentration mode: the measure handles hide with the tree — the saved
+   measure keeps its geometry untouched, only the two controls go away */
+.app.nav-off .measure-h {
+  display: none;
+}
+
 /* animation only after boot, so the first paint doesn't slide */
 body.nav-anim .sidebar {
   transition: background-color var(--nav-dur) ease,
