@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Server-side redeploy hook for Iauthor (called by the /server repo's
-# deploy/deploy.sh). Mirrors the server half of scripts/deploy:
-# pull -> build inside the flake shell (with dist.old rollback) -> restart
-# -> health check. One-time host prerequisites: Nix installed with flakes
-# enabled (see AGENTS.md in this repo).
+# deploy/deploy.sh, the autodeploy dispatcher; scripts/deploy triggers the
+# same hook): pull -> build inside the flake shell (with dist.old rollback)
+# -> restart -> health check. One-time host prerequisites: Nix installed
+# with flakes enabled (see AGENTS.md in this repo).
+# NOTE: IAUTHOR_DOMAINS is set at build time below — without it Astro's
+# CSRF origin check 403s every POST to https://DOMAIN.
 set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+DOMAIN=${IAUTHOR_DOMAIN:-write.gerhard.page}
 
 # Nix is not always on the minimal PATH systemd gives us.
 command -v nix >/dev/null 2>&1 || export PATH="$PATH:/nix/var/nix/profiles/default/bin"
@@ -21,7 +24,7 @@ echo "[iauthor] building..."
 rm -rf dist.old
 if [ -d dist ]; then mv dist dist.old; fi
 
-if nix develop -c pnpm build; then
+if IAUTHOR_DOMAINS=$DOMAIN nix develop -c pnpm build; then
   rm -rf dist.old
 else
   echo "[iauthor] build FAILED - restoring previous dist" >&2

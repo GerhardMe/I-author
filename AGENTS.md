@@ -188,8 +188,8 @@ run                  # astro dev on :4321 (foreground)
 dev                  # detached test server on :4321, all interfaces; idempotent,
                      # log /tmp/iauthor-dev.log — THIS is the owner's test env
 build                # production build — the agent NEVER runs it (deploy does)
-deploy               # push main to GitHub; the server pulls, installs, builds,
-                     # restarts and health-checks (see §Deployment) — ONLY on request
+deploy               # push main to GitHub + trigger the server's autodeploy
+                     # (see §Deployment) — ONLY on request
 ```
 
 - **NO TESTING. NEVER.** (owner decision 2026-10-09: "remove ALL testing. I can test.")
@@ -363,17 +363,25 @@ migrations won't be undone by deploys.
   ignores `*.pdf`).
 - systemd unit `/etc/systemd/system/iauthor.service` (user `server`, `HOST=127.0.0.1
   PORT=4322`, env `IAUTHOR_WORKS_DIR`, `ExecStart=/home/server/iauthor/scripts/serve`).
-  Caddy site: `write.gerhard.page → localhost:4322`
-  (auto-TLS; A record → 158.220.109.206).
-- **Always deploy with `scripts/deploy`** — it pushes `main` to
-  GitHub (dirty tree = error), then the server pulls, runs `pnpm install
-  --frozen-lockfile` and builds inside `nix develop` (keeping `dist.old` and
-  restoring it if the build fails), restarts, and health-checks. Do not hand-roll
-  SSH deploy steps; that's how things broke before. One-time server setup:
-  install Nix (multi-user daemon) + enable flakes, clone the repo (deploy key
-  `GerhardMe/gerhard.page`), restore `secrets/` into the clone, run deploy once
-  to build the `.gcroot` (pins the closure so `nix store gc` can't break the
-  service), point the unit at `scripts/serve`.
+  Caddy: served by **Docker** from the `/home/server/server` infra repo
+  (`write.gerhard.page → 127.0.0.1:4322`, auto-TLS; A record → 158.220.109.206).
+- **Deployment is pull-based** (2026-10-20, replacing the push-and-ssh deploy): a
+  systemd timer in the server repo (`autodeploy.timer`, every 10 min) runs
+  `deploy/deploy.sh`, which fetches each repo and, on new commits, calls that
+  repo's own hook — for Iauthor `scripts/server/redeploy.sh` (pull → `pnpm
+  install --frozen-lockfile` inside `nix develop` → build with
+  `IAUTHOR_DOMAINS=write.gerhard.page`, keeping `dist.old` for rollback →
+  restart → health check). `git push` is enough; the server picks it up within
+  ~10 minutes. `scripts/deploy` = dirty-tree check + push + `systemctl start
+  autodeploy.service` (skips the wait only). Do not hand-roll SSH deploy
+  steps; that's how things broke before. **`IAUTHOR_DOMAINS` must be set at
+  build time in every build path** — without it Astro's CSRF origin check
+  403s every POST to write.gerhard.page. One-time server setup: install Nix
+  (multi-user daemon) + enable flakes, install Docker + the server repo
+  (compose: Caddy etc.), clone the repo (deploy key `GerhardMe/gerhard.page`),
+  restore `secrets/` into the clone, run deploy once to build the `.gcroot`
+  (pins the closure so `nix store gc` can't break the service), point the
+  unit at `scripts/serve`.
 
 ## Environment variables
 
