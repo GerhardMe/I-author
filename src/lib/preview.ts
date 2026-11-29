@@ -11,8 +11,9 @@
 // - While a mouse button is down the reveal is FROZEN: CodeMirror maps every
 //   mousemove against the layout, so a reflow under the pointer turned click
 //   jitter into a jumped caret or a micro-selection. It thaws after mouseup.
-//   Exception: a press on a rendered formula reveals it at once and anchors the
-//   drag at the formula's start/end (mathPress) — selecting math means raw text.
+//   Exception: a press on a rendered formula pins the reveal to the formula's
+//   line at once and anchors the drag at its start/end (mathPress) — selecting
+//   math means raw text. Never let the reveal follow a drag: it feeds back.
 // Hidden ranges are NOT atomic (only the checkbox is): the cursor traverses raw
 // offsets. ↑/↓ are CodeMirror's native visual-line motion (wrapped lines step
 // row by row, the pixel column is kept), plus one guard: native motion leaps
@@ -56,9 +57,10 @@ const focusField = StateField.define<boolean>({
   },
 });
 
-const setPointer = StateEffect.define<boolean>();
-const pointerField = StateField.define<boolean>({
-  create: () => false,
+// a press pins the reveal to one line number (0 = none) until release; null = free
+const setPointer = StateEffect.define<number | null>();
+const pointerField = StateField.define<number | null>({
+  create: () => null,
   update(v, tr) {
     for (const e of tr.effects) if (e.is(setPointer)) v = e.value;
     return v;
@@ -76,8 +78,8 @@ const pointerWatch = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       this.release = () =>
         setTimeout(() => {
-          if (!this.dead && view.state.field(pointerField)) {
-            view.dispatch({ effects: setPointer.of(false) });
+          if (!this.dead && view.state.field(pointerField) !== null) {
+            view.dispatch({ effects: setPointer.of(null) });
           }
         });
       for (const ev of RELEASE) window.addEventListener(ev, this.release);
@@ -90,10 +92,8 @@ const pointerWatch = ViewPlugin.fromClass(
   {
     eventHandlers: {
       mousedown(e) {
-        // a press on a formula reveals at once (see mathPress) — not frozen
-        if (e.button === 0 && !(e.target as HTMLElement).closest?.(MATH_SEL)) {
-          this.view.dispatch({ effects: setPointer.of(true) });
-        }
+        // pin what is revealed now; a press on a formula re-pins to its line (mathPress)
+        if (e.button === 0) this.view.dispatch({ effects: setPointer.of(revealOf(this.view.state)) });
       },
       keydown() {
         this.release(); // a lost mouseup must never leave the reveal frozen
@@ -608,7 +608,8 @@ export function createPreview(onOpenLink: OpenLink): Extension[] {
     create: (s) => buildDeco(s, revealOf(s)),
     update(prev, tr) {
       // frozen while a mouse button is down (unless the text itself changed)
-      const reveal = tr.state.field(pointerField) && !tr.docChanged ? prev.reveal : revealOf(tr.state);
+      const pin = tr.state.field(pointerField);
+      const reveal = pin !== null && !tr.docChanged ? pin : revealOf(tr.state);
       // a cursor move within the revealed line changes nothing
       if (!tr.docChanged && reveal === prev.reveal) return prev;
       return buildDeco(tr.state, reveal);
@@ -661,6 +662,10 @@ export function createPreview(onOpenLink: OpenLink): Extension[] {
     if (to < 0) return null;
     const box = el.getBoundingClientRect(); // display math is centred: halves still match
     let anchor = e.clientX > box.left + box.width / 2 ? to : from;
+    // reveal the formula's line now and hold it for the whole drag: following
+    // the head instead re-rendered the formula whenever the drag left its line,
+    // the reflow pulled the head back, and the formula flickered every frame
+    view.dispatch({ effects: setPointer.of(view.state.doc.lineAt(from).number) });
     return {
       get: (cur) =>
         cur === e
