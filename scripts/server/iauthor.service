@@ -32,7 +32,8 @@ Environment=IAUTHOR_SECURE=1
 Environment=XDG_CACHE_HOME=/tmp/.cache
 WorkingDirectory=/home/server/iauthor
 ExecStart=/home/server/iauthor/scripts/serve
-Restart=on-failure
+Restart=always
+RestartSec=3
 UMask=0077
 
 # filesystem
@@ -44,6 +45,9 @@ BindPaths=/home/server/iauthor/secrets
 BindPaths=/home/server/iauthor/.texbuild
 PrivateTmp=yes
 PrivateDevices=yes
+# server is in the docker group (root-equivalent): the socket must be out of
+# reach, read-only mounts don't stop connect() on a unix socket
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
 
 # privileges
 NoNewPrivileges=yes
