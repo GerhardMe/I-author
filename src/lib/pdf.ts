@@ -27,6 +27,9 @@ const run = promisify(execFile);
 const LUALATEX = process.env.IAUTHOR_LUALATEX ?? 'lualatex';
 const TEXBUILD = path.resolve('.texbuild');
 const FRAG_DIR = path.join(TEXBUILD, 'frag');
+// the font cache (luaotfload) persists across compiles; without it every
+// sandboxed run would rebuild the font database from scratch
+const TEXMF_VAR = path.join(TEXBUILD, 'texmf-var');
 const STYLES_DIR = path.resolve('pdfstyles');
 const MD = /\.(md|markdown)$/i;
 
@@ -339,10 +342,13 @@ async function runLatex(
     // no --shell-escape: nothing in pdfstyles/ needs it, and it hands a
     // compiled document \write18 — pure attack surface on a server
     const args = ['-interaction=nonstopmode', `-jobname=${jobname}`, `${jobname}.tex`];
+    const sandbox = sandboxArgs(dir);
     // non-stop mode still exits nonzero on recoverable errors; only a missing
     // pdf is fatal. Multiple passes: the TOC needs the first pass's .toc file.
     for (let i = 0; i < passes; i++) {
-      await run(LUALATEX, args, { cwd: dir, timeout: 180_000 }).catch(() => {});
+      await run('bwrap', [...sandbox, LUALATEX, ...args], { cwd: dir, timeout: 180_000 }).catch(
+        () => {},
+      );
     }
     const pdf = path.join(dir, `${jobname}.pdf`);
     if (!fs.existsSync(pdf)) throw latexError(dir, jobname);
@@ -350,6 +356,42 @@ async function runLatex(
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// LuaLaTeX runs inside bubblewrap. A chapter is TeX the moment it reaches the
+// compiler (`hybrid` passes raw TeX, math passes through unescaped), and
+// LuaTeX reads and writes any file via \directlua + Lua io — shell-escape off
+// does not stop that. So the compile sees only what it needs: the nix store
+// and system dirs read-only, the works dir and the fragment cache read-only,
+// the job dir and the font cache writable, no network, no home — the
+// secrets, the app code and the compile state stay out of reach.
+function sandboxArgs(jobDir: string): string[] {
+  fs.mkdirSync(FRAG_DIR, { recursive: true });
+  fs.mkdirSync(TEXMF_VAR, { recursive: true });
+  const works = fs.realpathSync(WORKS_DIR);
+  const ro = ['/nix/store', '/usr', '/bin', '/lib', '/lib64', '/etc'].flatMap((d) => [
+    '--ro-bind-try',
+    d,
+    d,
+  ]);
+  return [
+    '--unshare-all',
+    '--die-with-parent',
+    '--new-session',
+    ...ro,
+    '--proc', '/proc',
+    '--dev', '/dev',
+    '--tmpfs', '/tmp',
+    '--ro-bind', works, works,
+    '--ro-bind', FRAG_DIR, FRAG_DIR,
+    '--bind', TEXMF_VAR, TEXMF_VAR,
+    '--bind', jobDir, jobDir,
+    '--chdir', jobDir,
+    '--setenv', 'HOME', '/tmp',
+    '--setenv', 'TEXMFVAR', TEXMF_VAR,
+    '--setenv', 'TEXMFCACHE', TEXMF_VAR,
+    '--',
+  ];
 }
 
 function latexError(dir: string, jobname: string): Error {

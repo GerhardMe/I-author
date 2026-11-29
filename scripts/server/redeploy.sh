@@ -33,6 +33,9 @@ else
   exit 1
 fi
 
+# the hardened unit bind-mounts .texbuild writable; it must exist first
+mkdir -p "$REPO_DIR/.texbuild"
+
 echo "[iauthor] restarting service..."
 sudo systemctl restart iauthor
 sleep 1

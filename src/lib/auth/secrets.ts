@@ -14,20 +14,31 @@ export interface Secrets {
   createdAt: string;
   pin: { salt: string; hash: string };
   totpSecret: string;
+  totpLast?: number; // last accepted TOTP counter: a code is good once
   sessionSecret: string;
   recovery: RecoveryCode[];
 }
 
 let cache: Secrets | null | undefined;
 
+// null ONLY when the file does not exist — the one state that means "not set
+// up yet" and opens the app. Anything else (unreadable, corrupt JSON) throws:
+// a broken secrets file must lock everything, never fall open into pre-setup.
+// A failure is not cached, so a repaired file takes effect on the next request.
 export function loadSecrets(): Secrets | null {
   if (cache !== undefined) return cache;
+  let raw: string;
   try {
-    cache = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8')) as Secrets;
-  } catch {
-    cache = null;
+    raw = fs.readFileSync(SECRETS_FILE, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return (cache = null);
+    throw new Error(`secrets file unreadable: ${(e as Error).message}`);
   }
-  return cache;
+  const parsed = JSON.parse(raw) as Secrets; // corrupt JSON throws
+  if (!parsed?.pin?.hash || !parsed.totpSecret || !parsed.sessionSecret) {
+    throw new Error('secrets file incomplete');
+  }
+  return (cache = parsed);
 }
 
 export function saveSecrets(s: Secrets): void {

@@ -16,10 +16,13 @@ export function isSecure(ctx: APIContext): boolean {
   return FORCE_SECURE_COOKIES || ctx.request.headers.get('x-forwarded-proto') === 'https';
 }
 
-// the socket address only: behind Caddy every request arrives from the proxy,
-// so the login rate limit is one global bucket — intended. x-forwarded-for is
-// client-supplied and forgeable, which would make the lock trivially bypassable
+// who is knocking, for the log only — never for a security decision. Behind
+// Caddy the socket is always the proxy, so the forwarded address is the one
+// worth reading; it is client-forgeable only where Caddy passes it through,
+// and nothing but a log line depends on it.
 export function clientIp(ctx: APIContext): string {
+  const fwd = ctx.request.headers.get('x-forwarded-for');
+  if (fwd) return fwd;
   try {
     return ctx.clientAddress;
   } catch {

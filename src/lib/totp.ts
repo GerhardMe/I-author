@@ -53,24 +53,22 @@ export function totpAt(secretB32: string, unixSeconds: number, digits = 6): stri
   return hotp(secretB32, Math.floor(unixSeconds / 30), digits);
 }
 
+// the matched time-step counter, or null. Returning the counter (not a
+// boolean) lets the caller refuse a code it has already accepted once.
 export function verifyTotp(
   secretB32: string,
   token: string,
   opts: { window?: number; step?: number; digits?: number } = {},
-): boolean {
+): number | null {
   const { window = 1, step = 30, digits = 6 } = opts;
   const clean = token.replace(/\D/g, '');
-  if (clean.length !== digits) return false;
+  if (clean.length !== digits) return null;
   const counter = Math.floor(Date.now() / 1000 / step);
   for (let i = -window; i <= window; i++) {
     const candidate = hotp(secretB32, counter + i, digits);
-    if (
-      timingSafeEqual(Buffer.from(candidate), Buffer.from(clean))
-    ) {
-      return true;
-    }
+    if (timingSafeEqual(Buffer.from(candidate), Buffer.from(clean))) return counter + i;
   }
-  return false;
+  return null;
 }
 
 export function otpauthUri(secretB32: string, account: string, issuer: string): string {

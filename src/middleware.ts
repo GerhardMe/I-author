@@ -1,3 +1,4 @@
+import type { APIContext, MiddlewareNext } from 'astro';
 import { defineMiddleware } from 'astro:middleware';
 import { DEVICE_COOKIE, DEVICE_TTL_MS } from './lib/config.ts';
 import { createToken, tokenExp, verifyToken } from './lib/auth/device.ts';
@@ -8,10 +9,44 @@ import { isSecure, json } from './lib/http.ts';
 const SETUP_PATHS = new Set(['/setup', '/api/setup']);
 const ALWAYS_PUBLIC = new Set(['/login', '/api/login', '/api/session', '/api/logout']);
 
-export const onRequest = defineMiddleware(async (ctx, next) => {
+// on every response, guard answers included. No script-src (owner decision
+// 2026-11-29): framing, sniffing, referrers and HSTS only.
+function secure(ctx: APIContext, res: Response): Response {
+  const h: Record<string, string> = {
+    'content-security-policy': "frame-ancestors 'none'",
+    'x-frame-options': 'DENY',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  };
+  // HSTS only over https, and for this host alone (no includeSubDomains)
+  if (isSecure(ctx)) h['strict-transport-security'] = 'max-age=31536000';
+  try {
+    for (const [k, v] of Object.entries(h)) res.headers.set(k, v);
+    return res;
+  } catch {
+    // immutable headers (e.g. a Response.redirect): copy, then set
+    const copy = new Response(res.body, res);
+    for (const [k, v] of Object.entries(h)) copy.headers.set(k, v);
+    return copy;
+  }
+}
+
+export const onRequest = defineMiddleware(async (ctx, next) =>
+  secure(ctx, await guard(ctx, next)),
+);
+
+async function guard(ctx: APIContext, next: MiddlewareNext): Promise<Response> {
   const url = new URL(ctx.request.url);
   const p = url.pathname.replace(/\/+$/, '') || '/';
-  const secrets = loadSecrets();
+  let secrets: ReturnType<typeof loadSecrets>;
+  try {
+    secrets = loadSecrets();
+  } catch (e) {
+    // a broken secrets file locks everything (never falls open into setup)
+    console.error(`[auth] ${(e as Error).message} — refusing all requests`);
+    return new Response('server misconfigured', { status: 503 });
+  }
 
   if (!secrets) {
     // pre-setup the app is OPEN (owner decision 2026-10-09): nothing exists to
@@ -62,4 +97,4 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   }
 
   return next();
-});
+}

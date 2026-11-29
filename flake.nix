@@ -16,6 +16,8 @@
             pnpm
             git
             rclone
+            # pdf.ts runs lualatex inside a bubblewrap sandbox
+            bubblewrap
             # PDF compilation: lualatex + the markdown package (+ house style
             # deps and pdfpages for fragment assembly, matching the
             # fundamentality toolbox)

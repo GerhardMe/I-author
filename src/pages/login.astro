@@ -128,6 +128,11 @@ import Base from '../layouts/base.astro';
         location.href = '/';
         return;
       }
+      if ((await res.json().catch(() => null))?.error === 'revoked') {
+        // too many wrong PINs: this device's trust is gone — full sign-in
+        location.replace('/login?revoked=1');
+        return;
+      }
       showError(
         res.status === 429 ? 'Too many attempts. Wait a bit and try again.' : 'Wrong PIN or code.',
       );
@@ -155,6 +160,10 @@ import Base from '../layouts/base.astro';
     // 'anon' (new device): keep both fields and labels visible
   } catch {
     /* session unknown — fall back to full login */
+  }
+
+  if (new URLSearchParams(location.search).has('revoked')) {
+    showError('Too many wrong PINs. Sign in with your authenticator.');
   }
 
   loginPage.hidden = false;

@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isRevoked } from './revoked.ts';
 
 function hmac(secretHex: string, payload: string): Buffer {
   return createHmac('sha256', Buffer.from(secretHex, 'hex')).update(payload).digest();
@@ -26,7 +27,7 @@ export function verifyToken(token: string | undefined, secretHex: string): boole
   }
   if (got.length !== expect.length || !timingSafeEqual(got, expect)) return false;
   const exp = Number(expStr);
-  return Number.isFinite(exp) && exp > Date.now();
+  return Number.isFinite(exp) && exp > Date.now() && !isRevoked(token);
 }
 
 export function tokenExp(token: string | undefined): number {

@@ -1,0 +1,70 @@
+# /etc/systemd/system/iauthor.service — the source of truth for the unit.
+# Install (root, one time and after every change to this file):
+#   cp /home/server/iauthor/scripts/server/iauthor.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl restart iauthor
+#
+# Hardening: the process sees an empty /home except the app (read-only) and
+# the three paths it writes (works, secrets, .texbuild); the rest of the
+# filesystem is read-only. A compromised app can't touch server's other
+# files, ssh keys, or the infra repo, and can't escalate.
+#
+# Deliberately NOT set — each one breaks the bubblewrap LaTeX sandbox
+# (pdf.ts) or node:
+#   RestrictNamespaces=   bwrap needs user/mount/pid/net namespaces
+#   ProtectKernelTunables=, ProtectKernelLogs=, ProtectProc=, ProcSubset=
+#                         they mask parts of /proc, and the kernel then refuses
+#                         the fresh /proc mount bwrap makes
+#   MemoryDenyWriteExecute=  breaks node's JIT
+#   SystemCallFilter=     bwrap needs mount/pivot_root/unshare; leave off
+#                         rather than risk a half-working filter
+[Unit]
+Description=I author
+After=network.target
+
+[Service]
+User=server
+Group=server
+Environment=HOST=127.0.0.1
+Environment=PORT=4322
+Environment=IAUTHOR_WORKS_DIR=/home/server/writing/works
+Environment=IAUTHOR_SECURE=1
+# nix develop writes its eval cache under XDG_CACHE_HOME; home is read-only
+Environment=XDG_CACHE_HOME=/tmp/.cache
+WorkingDirectory=/home/server/iauthor
+ExecStart=/home/server/iauthor/scripts/serve
+Restart=on-failure
+UMask=0077
+
+# filesystem
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/server/iauthor
+BindPaths=/home/server/writing/works
+BindPaths=/home/server/iauthor/secrets
+BindPaths=/home/server/iauthor/.texbuild
+PrivateTmp=yes
+PrivateDevices=yes
+
+# privileges
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+# kernel / host
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+# AF_NETLINK: bwrap brings up loopback in its private network namespace
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# resources: a runaway LaTeX job must not take the server down
+MemoryMax=2G
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

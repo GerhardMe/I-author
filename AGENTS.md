@@ -71,12 +71,12 @@ flake.nix            dev shell: nodejs_22, pnpm, git, rclone; scripts/ on PATH
 scripts/             run (dev :4321), build, deploy
 src/middleware.ts    auth guard: setup redirect, session check, idle lock, cookie renewal
 src/lib/config.ts    all env vars, cookie name, TTLs
-src/lib/http.ts      json(), clientIp() (socket address only — see §Auth model), isSecure()
+src/lib/http.ts      json(), clientIp() (log-only, forwarded address), isSecure()
 src/lib/visibility.ts  the "what's visible" rule (drafts + notes + empty dirs) in one place;
                      visibleNodes(nodes, opts) — shared by the sidebar and the pdf aggregates
 src/lib/totp.ts      TOTP generate/verify + totpAt(secret, unixSeconds, digits)
-src/lib/auth/        secrets, pin (scrypt), device tokens (HMAC), idle lock, rate limit,
-                     recovery codes
+src/lib/auth/        secrets, pin (scrypt), device tokens (HMAC), revoked tokens,
+                     idle lock, rate limit, recovery codes
 src/lib/naming.ts    the filename grammar, defined once (parseName, slugify, naturalCompare,
                      NOTES, PREFACE, isReserved, entryCompare); pure, imported by server and client bundles
 src/lib/works.ts     works tree: listWorks/readChapter/writeChapter/createEntry/renameEntry/
@@ -221,18 +221,38 @@ deploy               # push main to GitHub + trigger the server's autodeploy
   sessionSecret, recovery codes (`{id, salt, hash, used}`). Written once by
   `/setup`; there is no UI to rotate — deleting the file re-runs setup (after a
   restart — `auth/secrets.ts` caches at module load).
-- `POST /api/login` logic: rate limit per IP (fails <5 → free; 5th fail → 30s lock,
-  doubling to 15 min). `trusted` = valid device cookie. Trusted + correct PIN → login
-  (no TOTP). Untrusted → PIN + (TOTP ±1 window or unused recovery code).
+- `POST /api/login` logic (owner decisions 2026-11-29 — TOTP is the lock, the PIN a
+  convenience on an already-verified device):
+  - ONE global bucket for every attempt (`ratelimit.ts`): fails <5 free, 5th → 30s
+    lock doubling to 15 min; the count forgives only after 1h with no fails. A
+    lockout of the owner is INTENDED (someone else is trying → investigate over
+    ssh; a service restart clears it). Do not make it per-IP or per-device.
+  - `trusted` = valid device cookie → correct PIN logs in (no TOTP). 3 wrong PINs on
+    one token REVOKE it (`revoked.ts`, persisted in `secrets/revoked.json` until the
+    token's own expiry; `verifyToken` checks it) → the login page reloads to the full
+    form. Log out also revokes the current token.
+  - Untrusted → PIN + (TOTP ±1 window or unused recovery code). A TOTP code is good
+    ONCE: the accepted step is stored (`totpLast` in secrets.json), older steps refuse.
+  - Every failure and success logs `[auth] …` with the forwarded IP
+    (`journalctl -u iauthor`) — the IP is log-only, never a security input.
 - Idle lock is **in-memory** (`src/lib/auth/idle.ts`): a token with no entry counts as
   locked — so server restarts lock sessions (PIN re-entry, not full login). `POST /api/lock`
   forces this.
 - **Pre-setup the app is OPEN** (owner decision, identical local/prod):
-  with no secrets file the middleware passes everything — pages, APIs, and `/setup`
+  with NO secrets file (ENOENT only — any other read/parse failure is a 503 on every
+  request, never open: `loadSecrets` throws, the middleware refuses) the middleware passes everything — pages, APIs, and `/setup`
   itself — instead of bouncing to `/setup`; there is nothing to log into yet. The app
   shell renders a `set up 2FA` link (`/setup`) in the side-foot instead of
   lock/log out (`authReady` from `loadSecrets()`). The moment `/api/setup` writes
   secrets, full auth applies (the secrets cache updates on save, no restart).
+- Security headers on every response (middleware `secure()`): `frame-ancestors
+  'none'` + X-Frame-Options, nosniff, no-referrer, Permissions-Policy, HSTS over
+  https (this host only). No `script-src` CSP — owner decision.
+- **LaTeX is sandboxed**: chapters reach LuaTeX as TeX (`hybrid`, raw math), and
+  `\directlua` + Lua `io` read/write any file regardless of shell-escape. `pdf.ts`
+  runs lualatex under bubblewrap (`sandboxArgs`): no network, no home; works dir +
+  fragment cache read-only, job dir + font cache (`.texbuild/texmf-var`) writable.
+  Never call lualatex outside it.
 - Middleware rules: `/api/session` and `/api/logout` always pass; `/api/login` passes
   (rate-limited inside); everything else needs a valid, non-idle-locked cookie
   (skipped entirely pre-setup, see above). API requests get JSON 401s; pages get
@@ -363,8 +383,11 @@ migrations won't be undone by deploys.
 - App: `/home/server/iauthor` (git clone). Works: `/home/server/writing/works`
   (owner `server`, lives outside the repo — never cloned/pushed; its `.gitignore`
   ignores `*.pdf`).
-- systemd unit `/etc/systemd/system/iauthor.service` (user `server`, `HOST=127.0.0.1
-  PORT=4322`, env `IAUTHOR_WORKS_DIR`, `ExecStart=/home/server/iauthor/scripts/serve`).
+- systemd unit: source of truth is `scripts/server/iauthor.service` (installed by hand
+  as root to `/etc/systemd/system/` — the header says how). User `server`,
+  `127.0.0.1:4322`, hardened: empty /home except the app (ro) + works, secrets,
+  `.texbuild` (rw); its header lists the directives deliberately left out because
+  they break bubblewrap or node.
   Caddy: served by **Docker** from the `/home/server/server` infra repo
   (`write.gerhard.page → 127.0.0.1:4322`, auto-TLS; A record → 158.220.109.206).
 - **Deployment is pull-based** (2026-10-20, replacing the push-and-ssh deploy): a
