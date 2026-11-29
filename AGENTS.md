@@ -28,19 +28,20 @@ the plan. If a change adds complexity, it needs a good reason.
   Chapter labels with Roman/Arabic numbering) are computed from the tree in `works.ts`
   (`title` on tree nodes; top-level entries shown bare) — the disk schema stays raw.
 - **Local git in the works dir**: commits via the autosave coalescer
-  (`src/lib/autosave.ts`) — a save burst commits at 5s idle or ≥1000 chars, whichever
-  first; create/delete/rename/reorder flush the burst first so each mutation stays ONE
-  commit (`path : 2026-10-11 14:03:22` message grammar). Server-only history, never
+  (`src/lib/autosave.ts`) — a 30s tick commits the pending burst once ≥200 chars
+  accumulated; create/delete/rename/reorder flush the burst first so each mutation
+  stays ONE commit (message grammar: §Commit cadence). Server-only history, never
   pushed. The user never manages git.
 - **Backup = the owner's external microservice** (owner decision 2026-10-11):
   the works-dir git repo IS the backup artifact. A separate tiny app (its own repo)
   reads it read-only on a timer and pushes to ProtonDrive — plaintext, trusting
   Proton's E2EE instead of self-managed keys. Iauthor implements nothing: no
   endpoints, no token, no ping. (Contract details: §Backup contract.)
-- **Editor sync**: writes go to a local draft, pushed to the server in chunks —
-  never char-by-char. Unsynced text renders lighter and darkens once the server
-  confirms. Single user → no merge logic; last-write-wins + local git history
-  is the safety net. Trigger: cumulative dirty words ≥10, or 5s idle.
+- **Editor sync**: writes go to a local draft (sessionStorage), pushed to the
+  server as whole-file PUTs — never char-by-char: once a second while the doc is
+  ahead of the server copy, idle otherwise. Status lives on the tree row (dot =
+  unsynced, spinner = awaiting reply, red ! = failed). Single user → no merge
+  logic; last-write-wins + local git history is the safety net.
 - **UI aesthetic**: minimal, angular (border-radius ≤ 2px), cool neutral palette with a
   strong blue accent, self-hosted Literata serif, dark mode, no UI framework, no Tailwind.
   Do not mention the user's password manager or setup in UI text.
@@ -85,15 +86,15 @@ src/lib/works.ts     works tree: listWorks/readChapter/writeChapter/createEntry/
                      bare; split into Node.label + Node.raw for print),
                      word counts (Node.words: per-md count, folders sum all descendant mds)
 src/lib/words.ts     countWords() — pure, used client- and server-side
-src/lib/preview.ts   live-preview engine: widgets, buildDeco, focus field, ctrl+click
-                     link routing (createPreview(onOpenLink)); table HTML memoized;
-                     KaTeX math ($…$ inline, $$…$$ display) via MathWidget; hidden
-                     ranges are non-atomic (only the checkbox is atomic) so arrows
-                     traverse raw offsets; ↑/↓ are a plain source-line cursor
-                     (arrowStep, Prec.highest); widget clicks map back to source
-                     (table clicks land in the clicked cell via a per-cell offset map)
-src/lib/sync.ts      chunked-sync engine: unsynced marks, draft store (sessionStorage),
-                     push machine (createSync) — dirty-word accumulator + idle push
+src/lib/preview.ts   live-preview engine (createPreview(onOpenLink)): regex block/
+                     inline scan → decorations, widgets (table, KaTeX math, image,
+                     hr, bullet, checkbox), ctrl+click link routing. The reveal
+                     rule (header comment) is the contract: only the selection
+                     head's line reveals raw, line classes survive the reveal,
+                     the reveal freezes while a mouse button is down. ↑/↓ are
+                     native visual-line motion + a block-widget stop (`vertical`)
+src/lib/sync.ts      sync engine: draft store (sessionStorage) + push machine
+                     (createSync) — 1s push tick while the doc is ahead
 src/lib/autosave.ts  commit cadence: markDirty/flushAll coalescer (30s tick,
                      ≥200 chars), INIT/recovered boot commits, SIGTERM flush
 src/lib/git.ts       ensureRepo + commit(msg) in WORKS_DIR (server-local, never pushed);
@@ -430,12 +431,20 @@ migrations won't be undone by deploys.
 
 ## Gotchas learned the hard way
 
-- CodeMirror vertical motion cannot be patched around block widgets: `moveVertically`
-  pixel-scans via `posAtCoords`, which **skips `block: true` replace widgets entirely**
-  (they're not lines) and maps a widget to its nearest boundary — so ↑/↓ leap over
-  rendered tables/`$$` blocks no matter what atomic ranges say. The fix was to replace
-  vertical motion with a plain source-line cursor (preview.ts `arrowStep`) and delete
-  the machinery. Don't reintroduce pixel-based correction around reveals.
+- CodeMirror's `moveVertically` **skips `block: true` replace widgets entirely**
+  (they're not lines), so native ↑/↓ leap over rendered tables/`$$` blocks. Don't
+  fight it with pixel corrections or a source-line cursor (both shipped, both
+  flaky — a source-line ↓ jumps a whole wrapped paragraph). `vertical` in
+  preview.ts takes the native target and, if the move crossed a block widget,
+  lands on the block's edge line instead (logical check over the deco set, no
+  pixels) — the reveal does the rest.
+- Live-preview reflow is the root of most "flaky editor" bugs: anything that
+  changes layout under the pointer or caret (revealing many lines, dropping line
+  styles on reveal, rebuilding widgets) makes clicks, drags and arrows land
+  wrong. Widgets must not store document positions (their `eq` would fail on
+  every edit above them → DOM rebuilt, images reload); use `view.posAtDOM`.
+- Focus state comes from `EditorView.focusChangeEffect` with an explicit value —
+  a focus/blur toggle desyncs the moment one event is missed.
 - Every CodeMirror `WidgetType` subclass must implement `toDOM` — one without it
   (`e.toDOM is not a function`) crashed the whole decoration pipeline, silently killing
   tables/fences too. Unit tests (node:test) can't catch DOM-render bugs.
@@ -599,7 +608,7 @@ gates).
 
 The owner's external microservice (separate repo, NOT this codebase — iauthor
 implements nothing): the works dir is a git repo, everything textual is committed
-(the autosave coalescer closes bursts within ~5s), pdfs are gitignored and
+(the autosave coalescer commits a burst within ~30s of it reaching 200 chars; flushes force it), pdfs are gitignored and
 recompilable. The microservice (systemd timer, user `server`; **READ-ONLY rule**:
 never commit/add/reset inside the works repo, that would pollute the undo history):
 `git clone --mirror` once, `git fetch --prune` each tick, push a timestamped

@@ -74,7 +74,6 @@ export function makeEditor(content: string): EditorView {
   const hooks = {
     onOpenLink: openLink,
     onUpdate: onEditorUpdate,
-    getView: () => editor,
   };
   const view = new EditorView({
     state: EditorState.create({

@@ -1,15 +1,27 @@
 // Obsidian-style live preview for the markdown editor.
 // The document is always the raw markdown source; decorations hide the syntax and
 // render compiled output everywhere except on the cursor's line while focused.
+// The reveal rule, in full:
+// - ONE line reveals: the line holding the selection head (a range selection
+//   does not reveal everything it covers — select-all would flip the whole doc
+//   to raw). A table or $$ block containing that line reveals as a whole.
+// - Line styling (heading size, quote rule, list class) stays on the revealed
+//   line; only the syntax characters appear, so moving the cursor never changes
+//   line heights by itself.
+// - While a mouse button is down the reveal is FROZEN: CodeMirror maps every
+//   mousemove against the layout, so a reflow under the pointer turned click
+//   jitter into a jumped caret or a micro-selection. It thaws after mouseup.
 // Hidden ranges are NOT atomic (only the checkbox is): the cursor traverses raw
-// offsets like in a plain markdown file, and every line it enters reveals raw.
-// ↑/↓ are a plain source-line cursor over the raw markdown — one file line per
-// keystroke, char indent carried between lines; no pixel motion anywhere.
-// Widget clicks map back to source positions (a table click lands in the clicked
-// cell). Styles for these JS-created DOM elements live in global.css (Astro
-// scoping wouldn't match dynamically created elements).
+// offsets. ↑/↓ are CodeMirror's native visual-line motion (wrapped lines step
+// row by row, the pixel column is kept), plus one guard: native motion leaps
+// over block widgets, so a move that would cross a rendered table/$$ block stops
+// on its edge line instead, which reveals it raw.
+// Widgets carry no document positions — clicks ask the view (posAtDOM), so an
+// edit above a widget never forces it to rebuild. Styles for these JS-created
+// DOM elements live in global.css (Astro scoping wouldn't match them).
 import { marked } from 'marked';
 import {
+  EditorSelection,
   EditorState,
   Prec,
   StateEffect,
@@ -20,6 +32,7 @@ import {
 import {
   EditorView,
   Decoration,
+  ViewPlugin,
   keymap,
   type DecorationSet,
   WidgetType,
@@ -28,23 +41,79 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
-import { cursorCharLeft, cursorCharRight } from '@codemirror/commands';
 import { renderToString as renderKatex } from 'katex';
 import 'katex/dist/katex.min.css';
 
-// ---------- focus tracking ----------
-export const focusToggle = StateEffect.define<null>();
-
-export const focusField = StateField.define<boolean>({
+// ---------- focus + pointer state ----------
+const setFocus = StateEffect.define<boolean>();
+const focusField = StateField.define<boolean>({
   create: () => false,
   update(v, tr) {
-    for (const e of tr.effects) if (e.is(focusToggle)) return !v;
+    for (const e of tr.effects) if (e.is(setFocus)) v = e.value;
     return v;
   },
 });
 
+const setPointer = StateEffect.define<boolean>();
+const pointerField = StateField.define<boolean>({
+  create: () => false,
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setPointer)) v = e.value;
+    return v;
+  },
+});
+
+// anything that can end a press; the release runs a tick later so CodeMirror's
+// own mouseup (a document listener) settles the selection on the frozen layout
+const RELEASE = ['mouseup', 'dragend', 'drop', 'blur'] as const;
+
+const pointerWatch = ViewPlugin.fromClass(
+  class {
+    release: () => void;
+    dead = false;
+    constructor(readonly view: EditorView) {
+      this.release = () =>
+        setTimeout(() => {
+          if (!this.dead && view.state.field(pointerField)) {
+            view.dispatch({ effects: setPointer.of(false) });
+          }
+        });
+      for (const ev of RELEASE) window.addEventListener(ev, this.release);
+    }
+    destroy(): void {
+      this.dead = true;
+      for (const ev of RELEASE) window.removeEventListener(ev, this.release);
+    }
+  },
+  {
+    eventHandlers: {
+      mousedown(e) {
+        if (e.button === 0) this.view.dispatch({ effects: setPointer.of(true) });
+      },
+      keydown() {
+        this.release(); // a lost mouseup must never leave the reveal frozen
+      },
+    },
+  },
+);
+
 // ---------- widgets ----------
 type DecoRange = { from: number; to: number; value: Decoration };
+
+// a click on a rendered widget puts the caret at `pos` (which reveals the raw
+// source there) instead of letting the browser place it
+function caretOnClick(el: HTMLElement, view: EditorView, pos: (e: MouseEvent) => number): void {
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const at = pos(e);
+    view.dispatch({
+      selection: { anchor: at },
+      effects: EditorView.scrollIntoView(at, { y: 'nearest' }),
+    });
+    view.focus();
+  });
+}
 
 class BulletWidget extends WidgetType {
   toDOM(): HTMLElement {
@@ -62,24 +131,13 @@ class BulletWidget extends WidgetType {
 }
 
 class HrWidget extends WidgetType {
-  constructor(readonly pos: number) {
-    super();
-  }
-  eq(o: HrWidget): boolean {
-    return o.pos === this.pos;
+  eq(): boolean {
+    return true;
   }
   toDOM(view: EditorView): HTMLElement {
     const d = document.createElement('div');
     d.className = 'cm-hr-widget';
-    d.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      view.dispatch({
-        selection: { anchor: this.pos },
-        effects: EditorView.scrollIntoView(this.pos, { y: 'nearest' }),
-      });
-      view.focus();
-    });
+    caretOnClick(d, view, () => view.posAtDOM(d));
     return d;
   }
   ignoreEvent(): boolean {
@@ -91,12 +149,11 @@ class ImgWidget extends WidgetType {
   constructor(
     readonly alt: string,
     readonly src: string,
-    readonly pos: number,
   ) {
     super();
   }
   eq(o: ImgWidget): boolean {
-    return o.src === this.src && o.alt === this.alt && o.pos === this.pos;
+    return o.src === this.src && o.alt === this.alt;
   }
   toDOM(view: EditorView): HTMLElement {
     const img = document.createElement('img');
@@ -105,15 +162,7 @@ class ImgWidget extends WidgetType {
     img.alt = this.alt;
     img.title = this.alt || this.src;
     img.loading = 'lazy';
-    img.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      view.dispatch({
-        selection: { anchor: this.pos },
-        effects: EditorView.scrollIntoView(this.pos, { y: 'nearest' }),
-      });
-      view.focus();
-    });
+    caretOnClick(img, view, () => view.posAtDOM(img));
     return img;
   }
   ignoreEvent(): boolean {
@@ -122,14 +171,11 @@ class ImgWidget extends WidgetType {
 }
 
 class CheckboxWidget extends WidgetType {
-  constructor(
-    readonly checked: boolean,
-    readonly pos: number, // doc position of the char inside [ ]
-  ) {
+  constructor(readonly checked: boolean) {
     super();
   }
   eq(o: CheckboxWidget): boolean {
-    return o.checked === this.checked && o.pos === this.pos;
+    return o.checked === this.checked;
   }
   toDOM(view: EditorView): HTMLElement {
     const box = document.createElement('input');
@@ -137,8 +183,9 @@ class CheckboxWidget extends WidgetType {
     box.checked = this.checked;
     box.addEventListener('click', (e) => {
       e.preventDefault();
+      const at = view.posAtDOM(box) + 1; // the char inside [ ]
       view.dispatch({
-        changes: { from: this.pos, to: this.pos + 1, insert: box.checked ? ' ' : 'x' },
+        changes: { from: at, to: at + 1, insert: box.checked ? ' ' : 'x' },
       });
     });
     return box;
@@ -148,8 +195,8 @@ class CheckboxWidget extends WidgetType {
   }
 }
 
-// source offsets of each cell's text start in a raw table line (split on
-// unescaped pipes; a leading/trailing pipe opens/closes the row, not a cell)
+// offsets (relative to `base`) of each cell's text start in a raw table line
+// (split on unescaped pipes; a leading/trailing pipe opens/closes the row, not a cell)
 function cellOffsets(text: string, base: number): number[] {
   const pieces: { s: number; e: number }[] = [];
   let s = 0;
@@ -174,14 +221,14 @@ function cellOffsets(text: string, base: number): number[] {
 
 class TableWidget extends WidgetType {
   constructor(
+    readonly raw: string, // the block's source — equal source, equal offsets
     readonly html: string,
-    readonly pos: number,
-    readonly rows: number[][], // cell offsets in rendered order — header row first
+    readonly rows: number[][], // cell offsets from the block start, header row first
   ) {
     super();
   }
   eq(o: TableWidget): boolean {
-    return o.html === this.html && o.pos === this.pos;
+    return o.raw === this.raw;
   }
   ignoreEvent(): boolean {
     return true; // clicks map to the clicked cell's source position
@@ -190,22 +237,16 @@ class TableWidget extends WidgetType {
     const wrap = document.createElement('div');
     wrap.className = 'cm-table';
     wrap.innerHTML = this.html;
-    wrap.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      let pos = this.pos;
+    caretOnClick(wrap, view, (e) => {
+      const start = view.posAtDOM(wrap);
       const cell = (e.target as HTMLElement).closest('td,th') as HTMLTableCellElement | null;
-      if (cell) {
-        const row = cell.parentElement as HTMLTableRowElement;
-        const rowIdx = Array.prototype.indexOf.call(row.parentElement?.children ?? [], row);
-        const map = this.rows[rowIdx];
-        if (map) pos = map[Math.min(cell.cellIndex, map.length - 1)];
-      }
-      view.dispatch({
-        selection: { anchor: pos },
-        effects: EditorView.scrollIntoView(pos, { y: 'nearest' }),
-      });
-      view.focus();
+      if (!cell) return start;
+      const row = cell.parentElement as HTMLTableRowElement;
+      const rowIdx = Array.prototype.indexOf.call(row.parentElement?.children ?? [], row);
+      // tbody rows continue after the header row
+      const inBody = row.parentElement?.tagName === 'TBODY';
+      const map = this.rows[inBody ? rowIdx + 1 : rowIdx];
+      return map ? start + map[Math.min(cell.cellIndex, map.length - 1)] : start;
     });
     return wrap;
   }
@@ -216,12 +257,11 @@ class MathWidget extends WidgetType {
     readonly src: string,
     readonly html: string, // pre-rendered by renderMath — never a ParseError here
     readonly display: boolean,
-    readonly pos: number,
   ) {
     super();
   }
   eq(o: MathWidget): boolean {
-    return o.src === this.src && o.display === this.display && o.pos === this.pos;
+    return o.src === this.src && o.display === this.display;
   }
   ignoreEvent(): boolean {
     return true; // the click reveals the raw math at its source start
@@ -230,15 +270,7 @@ class MathWidget extends WidgetType {
     const el = document.createElement(this.display ? 'div' : 'span');
     el.className = this.display ? 'cm-math-block' : 'cm-math-inline';
     el.innerHTML = this.html;
-    el.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      view.dispatch({
-        selection: { anchor: this.pos },
-        effects: EditorView.scrollIntoView(this.pos, { y: 'nearest' }),
-      });
-      view.focus();
-    });
+    caretOnClick(el, view, () => view.posAtDOM(el));
     return el;
   }
 }
@@ -246,29 +278,28 @@ class MathWidget extends WidgetType {
 // ---------- decoration build ----------
 export type OpenLink = (href: string) => boolean;
 
-// table HTML memo: raw block text → compiled html; cleared whenever the doc changes
-let tableMemo = new Map<string, string>();
+// render memos keyed by source text (so they never go stale); dropped
+// wholesale past a size cap instead of being cleared on every keystroke
+const MEMO_MAX = 500;
+const tableMemo = new Map<string, string>();
+const mathMemo = new Map<string, string | null>(); // null = render error
 
-// katex HTML memo: math source → compiled html (null = render error); same lifecycle
-let mathMemo = new Map<string, string | null>();
-
-export function invalidatePreviewMemo(): void {
-  tableMemo = new Map();
-  mathMemo = new Map();
+function memo<V>(m: Map<string, V>, key: string, make: () => V): V {
+  if (m.has(key)) return m.get(key) as V;
+  if (m.size >= MEMO_MAX) m.clear();
+  const v = make();
+  m.set(key, v);
+  return v;
 }
 
 function renderMath(src: string, display: boolean): string | null {
-  const key = (display ? 'd:' : 'i:') + src;
-  let html = mathMemo.get(key);
-  if (html === undefined) {
+  return memo(mathMemo, (display ? 'd:' : 'i:') + src, () => {
     try {
-      html = renderKatex(src, { displayMode: display, throwOnError: true });
+      return renderKatex(src, { displayMode: display, throwOnError: true });
     } catch {
-      html = null; // bad LaTeX — callers fall back to the raw source
+      return null; // bad LaTeX — callers fall back to the raw source
     }
-    mathMemo.set(key, html);
-  }
-  return html;
+  });
 }
 
 // inline math: single dollars (not $$), not after an escape or another dollar;
@@ -276,25 +307,29 @@ function renderMath(src: string, display: boolean): string | null {
 // currency text ("costs $5 and $10") stays prose
 const INLINE_MATH = /(?<![$\\])\$(?!\s)((?:\\.|[^$\n])+?)(?<!\s)\$(?!\$)/g;
 
-function buildDeco(state: EditorState): {
-  deco: DecorationSet;
-  atom: DecorationSet;
-} {
+type Preview = { deco: DecorationSet; atom: DecorationSet; reveal: number };
+
+// the revealed line number (0 = none): the selection head's line while focused
+function revealOf(state: EditorState): number {
+  return state.field(focusField) ? state.doc.lineAt(state.selection.main.head).number : 0;
+}
+
+function buildDeco(state: EditorState, reveal: number): Preview {
   const doc = state.doc;
-  const sel = state.selection.main;
-  const focused = state.field(focusField);
+  const rl = reveal ? doc.line(reveal) : null;
   const deco: DecoRange[] = [];
   const atom: DecoRange[] = [];
   const active = (from: number, to: number): boolean =>
-    focused && from <= sel.to && to >= sel.from;
+    !!rl && from <= rl.to && to >= rl.from;
   const hide = (from: number, to: number): void => {
-    // deliberately NOT atomic: arrows traverse the raw source and the cursor's
-    // line reveals raw, so a caret inside a hidden range is always visible
     deco.push({ from, to, value: Decoration.replace({}) });
   };
   const hideWidget = (from: number, to: number, d: Decoration, atomic = false): void => {
     deco.push({ from, to, value: d });
     if (atomic) atom.push({ from, to, value: d });
+  };
+  const lineClass = (at: number, cls: string): void => {
+    deco.push({ from: at, to: at, value: Decoration.line({ class: cls }) });
   };
 
   // inline markdown: images, links, code, bold, italic, strike
@@ -311,6 +346,18 @@ function buildDeco(state: EditorState): {
         value: Decoration.mark({ class: cls, attributes: attrs }),
       });
     };
+    // a span wrapped in n-char delimiters: hide both, style the inside
+    const wrapped = (re: RegExp, n: number, cls: string): void => {
+      for (const m of text.matchAll(re)) {
+        const a = m.index;
+        const b = a + m[0].length;
+        if (!free(a, b)) continue;
+        take(a, b);
+        hide(base + a, base + a + n);
+        hide(base + b - n, base + b);
+        mark(base + a + n, base + b - n, cls);
+      }
+    };
 
     for (const m of text.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g)) {
       if (!free(m.index, m.index + m[0].length)) continue;
@@ -318,28 +365,19 @@ function buildDeco(state: EditorState): {
       hideWidget(
         base + m.index,
         base + m.index + m[0].length,
-        Decoration.replace({ widget: new ImgWidget(m[1], m[2], base + m.index) }),
+        Decoration.replace({ widget: new ImgWidget(m[1], m[2]) }),
       );
     }
     for (const m of text.matchAll(/\[([^\]]+)\]\(([^)\s]+)\)/g)) {
       if (!free(m.index, m.index + m[0].length)) continue;
       const txtFrom = m.index + 1;
       const txtTo = txtFrom + m[1].length;
-      if (!free(txtFrom, txtTo)) continue;
       take(m.index, m.index + m[0].length);
       hide(base + m.index, base + txtFrom); // '['
       mark(base + txtFrom, base + txtTo, 'cm-link', { title: m[2], 'data-href': m[2] });
       hide(base + txtTo, base + m.index + m[0].length); // '](url)'
     }
-    for (const m of text.matchAll(/`([^`\n]+)`/g)) {
-      const a = m.index;
-      const b = a + m[0].length;
-      if (!free(a, b)) continue;
-      take(a, b);
-      hide(base + a, base + a + 1);
-      hide(base + b - 1, base + b);
-      mark(base + a + 1, base + b - 1, 'cm-code');
-    }
+    wrapped(/`([^`\n]+)`/g, 1, 'cm-code');
     for (const m of text.matchAll(INLINE_MATH)) {
       const a = m.index;
       const b = a + m[0].length;
@@ -353,55 +391,32 @@ function buildDeco(state: EditorState): {
       hideWidget(
         base + a,
         base + b,
-        Decoration.replace({ widget: new MathWidget(m[1], html, false, base + a) }),
+        Decoration.replace({ widget: new MathWidget(m[1], html, false) }),
       );
     }
-    for (const m of text.matchAll(/\*\*([^*\n]+)\*\*/g)) {
-      const a = m.index;
-      const b = a + m[0].length;
-      if (!free(a, b)) continue;
-      take(a, b);
-      hide(base + a, base + a + 2);
-      hide(base + b - 2, base + b);
-      mark(base + a + 2, base + b - 2, 'cm-strong');
-    }
-    for (const m of text.matchAll(/(?<=[\s(>]|^)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)/g)) {
-      const a = m.index;
-      const b = a + m[0].length;
-      if (!free(a, b)) continue;
-      take(a, b);
-      hide(base + a, base + a + 1);
-      hide(base + b - 1, base + b);
-      mark(base + a + 1, base + b - 1, 'cm-em');
-    }
-    for (const m of text.matchAll(/(?<=[\s(>]|^)_(?=\S)([^_\n]+?)(?<=\S)_(?![\w])/g)) {
-      const a = m.index;
-      const b = a + m[0].length;
-      if (!free(a, b)) continue;
-      take(a, b);
-      hide(base + a, base + a + 1);
-      hide(base + b - 1, base + b);
-      mark(base + a + 1, base + b - 1, 'cm-em');
-    }
-    for (const m of text.matchAll(/~~([^~\n]+)~~/g)) {
-      const a = m.index;
-      const b = a + m[0].length;
-      if (!free(a, b)) continue;
-      take(a, b);
-      hide(base + a, base + a + 2);
-      hide(base + b - 2, base + b);
-      mark(base + a + 2, base + b - 2, 'cm-strike');
-    }
+    wrapped(/\*\*([^*\n]+)\*\*/g, 2, 'cm-strong');
+    wrapped(/(?<=[\s(>]|^)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)/g, 1, 'cm-em');
+    wrapped(/(?<=[\s(>]|^)_(?=\S)([^_\n]+?)(?<=\S)_(?![\w])/g, 1, 'cm-em');
+    wrapped(/~~([^~\n]+)~~/g, 2, 'cm-strike');
   }
 
-  // line snapshot with fenced-code state
+  // line snapshot with fenced-code state: a fence closes only with the same
+  // marker character it opened with (``` vs ~~~) and at least its length
   const lines: { text: string; from: number; to: number; fenced: boolean }[] = [];
-  let open = false;
+  let fence = '';
   for (let i = 1; i <= doc.lines; i++) {
     const l = doc.line(i);
-    const isFence = /^\s*(```|~~~)/.test(l.text);
-    if (isFence) open = !open;
-    lines.push({ text: l.text, from: l.from, to: l.to, fenced: isFence || open });
+    const fm = /^\s*(`{3,}|~{3,})/.exec(l.text);
+    let fenced = !!fence;
+    if (fm) {
+      if (!fence) {
+        fence = fm[1];
+        fenced = true;
+      } else if (fm[1][0] === fence[0] && fm[1].length >= fence.length) {
+        fence = '';
+      }
+    }
+    lines.push({ text: l.text, from: l.from, to: l.to, fenced });
   }
 
   // table blocks → rendered table widget (raw when the cursor is inside)
@@ -416,30 +431,20 @@ function buildDeco(state: EditorState): {
     const sep = lines[ti + 1];
     if (sep && !sep.fenced && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(sep.text)) {
       let j = ti + 2;
-      while (j < lines.length && lines[j].text.trim() && lines[j].text.includes('|')) j++;
+      while (j < lines.length && !lines[j].fenced && lines[j].text.trim() && lines[j].text.includes('|')) j++;
       const blockFrom = a.from;
       const blockTo = lines[j - 1].to;
       if (!active(blockFrom, blockTo)) {
-        const raw = lines
-          .slice(ti, j)
-          .map((x) => x.text)
-          .join('\n');
-        let html = tableMemo.get(raw);
-        if (html === undefined) {
-          html = marked.parse(raw) as string;
-          tableMemo.set(raw, html);
-        }
+        const raw = doc.sliceString(blockFrom, blockTo);
+        const html = memo(tableMemo, raw, () => marked.parse(raw) as string);
         // cell offsets in rendered order: header row first, then body rows
         // (the separator line at ti+1 renders nothing)
-        const rows = [cellOffsets(a.text, a.from)];
-        for (let k = ti + 2; k < j; k++) rows.push(cellOffsets(lines[k].text, lines[k].from));
+        const rows = [cellOffsets(a.text, a.from - blockFrom)];
+        for (let k = ti + 2; k < j; k++) rows.push(cellOffsets(lines[k].text, lines[k].from - blockFrom));
         hideWidget(
           blockFrom,
           blockTo,
-          Decoration.replace({
-            widget: new TableWidget(html, blockFrom, rows),
-            block: true,
-          }),
+          Decoration.replace({ widget: new TableWidget(raw, html, rows), block: true }),
         );
         for (let k = ti; k < j; k++) skip.add(k);
       }
@@ -480,56 +485,62 @@ function buildDeco(state: EditorState): {
         break;
       }
     }
-    if (closeLine !== -1) {
-      const blockFrom = l.from;
-      const blockTo = lines[closeLine].to;
-      if (active(blockFrom, blockTo)) {
-        deco.push({
-          from: blockFrom,
-          to: blockTo,
-          value: Decoration.mark({ class: 'cm-math' }),
-        });
-      } else {
-        const src = doc.sliceString(l.from + openM[1].length + 2, closeAt);
-        const html = renderMath(src, true);
-        if (html === null) {
-          deco.push({
-            from: blockFrom,
-            to: blockTo,
-            value: Decoration.mark({ class: 'cm-math-err' }),
-          });
-        } else {
-          hideWidget(
-            blockFrom,
-            blockTo,
-            Decoration.replace({
-              widget: new MathWidget(src, html, true, blockFrom),
-              block: true,
-            }),
-          );
-        }
-      }
-      for (let k = di; k <= closeLine; k++) skip.add(k);
-      di = closeLine + 1;
+    if (closeLine === -1) {
+      di++;
       continue;
     }
-    di++;
+    const blockFrom = l.from;
+    const blockTo = lines[closeLine].to;
+    const src = doc.sliceString(l.from + openM[1].length + 2, closeAt);
+    const html = active(blockFrom, blockTo) ? undefined : renderMath(src, true);
+    if (html) {
+      hideWidget(
+        blockFrom,
+        blockTo,
+        Decoration.replace({ widget: new MathWidget(src, html, true), block: true }),
+      );
+    } else {
+      // revealed: math-tinted raw source; bad LaTeX: raw with error styling
+      deco.push({
+        from: blockFrom,
+        to: blockTo,
+        value: Decoration.mark({ class: html === null ? 'cm-math-err' : 'cm-math' }),
+      });
+    }
+    for (let k = di; k <= closeLine; k++) skip.add(k);
+    di = closeLine + 1;
   }
 
-  // per-line block syntax
+  // per-line block syntax. Line classes apply whether or not the line is
+  // revealed — only the syntax characters toggle, never the line's geometry.
   lines.forEach((l, idx) => {
     if (skip.has(idx)) return;
+    const live = active(l.from, l.to);
     if (l.fenced) {
-      deco.push({ from: l.from, to: l.from, value: Decoration.line({ class: 'cm-fenced' }) });
-      if (!active(l.from, l.to)) {
+      lineClass(l.from, 'cm-fenced');
+      if (!live) {
         const fm = /^(\s*)(`{3,}|~{3,})/.exec(l.text);
         if (fm) hide(l.from + fm[1].length, l.to); // hide ``` markers + info string
       }
       return;
     }
-    if (active(l.from, l.to)) {
+
+    const text = l.text;
+    const head = /^(\s*)(#{1,6})(\s+)/.exec(text);
+    const hr =
+      !head &&
+      /^\s*(---+|\*\*\*+|___+)\s*$/.test(text) &&
+      (idx === 0 || !lines[idx - 1].text.trim()); // `---` right after text = setext heading
+    const quote = !head && !hr ? /^(\s*)((?:>\s*)+)/.exec(text) : null;
+    const li = !head && !hr && !quote ? /^(\s*)([-*+])(\s+)(\[[ xX]\])?/.exec(text) : null;
+
+    if (head) lineClass(l.from, `cm-h${Math.min(head[2].length, 4)}`);
+    if (quote) lineClass(l.from, 'cm-quote');
+    if (li) lineClass(l.from, 'cm-li');
+
+    if (live) {
       // cursor's line: raw markdown — still tag inline math so it reads as math
-      for (const m of l.text.matchAll(INLINE_MATH)) {
+      for (const m of text.matchAll(INLINE_MATH)) {
         deco.push({
           from: l.from + m.index,
           to: l.from + m.index + m[0].length,
@@ -539,149 +550,105 @@ function buildDeco(state: EditorState): {
       return;
     }
 
-    const text = l.text;
-    let m: RegExpExecArray | null;
-
-    m = /^(\s*)(#{1,6})(\s+)/.exec(text);
-    if (m) {
-      deco.push({
-        from: l.from,
-        to: l.from,
-        value: Decoration.line({ class: `cm-h${Math.min(m[2].length, 4)}` }),
-      });
-      const s = m[1].length;
-      const e = s + m[2].length + m[3].length;
-      hide(l.from + s, l.from + e);
+    if (head) {
+      const e = head[1].length + head[2].length + head[3].length;
+      hide(l.from + head[1].length, l.from + e);
       scanInline(text.slice(e), l.from + e);
-      return;
-    }
-
-    m = /^(\s*)(---+|\*\*\*+|___+)\s*$/.exec(text);
-    if (m && (idx === 0 || !lines[idx - 1].text.trim())) {
-      // a `---` right after text is a setext heading — leave it raw
-      hideWidget(l.from, l.to, Decoration.replace({ widget: new HrWidget(l.from) }));
-      return;
-    }
-
-    m = /^(\s*)((?:>\s*)+)/.exec(text);
-    if (m && m[2].length) {
-      deco.push({ from: l.from, to: l.from, value: Decoration.line({ class: 'cm-quote' }) });
-      const s = m[1].length;
-      const e = s + m[2].length;
-      hide(l.from + s, l.from + e);
+    } else if (hr) {
+      hideWidget(l.from, l.to, Decoration.replace({ widget: new HrWidget() }));
+    } else if (quote) {
+      const e = quote[1].length + quote[2].length;
+      hide(l.from + quote[1].length, l.from + e);
       scanInline(text.slice(e), l.from + e);
-      return;
-    }
-
-    m = /^(\s*)([-*+])(\s+)(\[[ xX]\])?/.exec(text);
-    if (m) {
-      deco.push({ from: l.from, to: l.from, value: Decoration.line({ class: 'cm-li' }) });
-      const s = m[1].length;
+    } else if (li) {
+      const s = li[1].length;
       hideWidget(l.from + s, l.from + s + 1, Decoration.replace({ widget: new BulletWidget() }));
-      let after = s + 1 + m[3].length;
-      if (m[4]) {
+      let after = s + 1 + li[3].length;
+      if (li[4]) {
         hideWidget(
           l.from + after,
           l.from + after + 3,
-          Decoration.replace({ widget: new CheckboxWidget(m[4][1] !== ' ', l.from + after + 1) }),
+          Decoration.replace({ widget: new CheckboxWidget(li[4][1] !== ' ') }),
           true, // the only atomic range: the box is one interactive object
         );
         after += 3;
       }
       scanInline(text.slice(after), l.from + after);
-      return;
+    } else {
+      scanInline(text, l.from);
     }
-
-    scanInline(text, l.from);
   });
 
   return {
     deco: RangeSet.of(deco, true),
     atom: RangeSet.of(atom, true),
+    reveal,
   };
 }
 
 export function createPreview(onOpenLink: OpenLink): Extension[] {
-  const previewField = StateField.define<{ deco: DecorationSet; atom: DecorationSet }>({
-    create: (s) => buildDeco(s),
-    update(_v, tr) {
-      if (tr.docChanged) invalidatePreviewMemo();
-      return tr.docChanged || tr.selection || tr.effects.some((e) => e.is(focusToggle))
-        ? buildDeco(tr.state)
-        : _v;
+  const previewField = StateField.define<Preview>({
+    create: (s) => buildDeco(s, revealOf(s)),
+    update(prev, tr) {
+      // frozen while a mouse button is down (unless the text itself changed)
+      const reveal = tr.state.field(pointerField) && !tr.docChanged ? prev.reveal : revealOf(tr.state);
+      // a cursor move within the revealed line changes nothing
+      if (!tr.docChanged && reveal === prev.reveal) return prev;
+      return buildDeco(tr.state, reveal);
     },
   });
 
-  // ↑/↓ are a plain source-line cursor over the raw markdown: one file line
-  // per keystroke, char indent carried between lines (vgoal), clamped to the
-  // target line's end. No pixel motion, no block-widget special cases — the
-  // reveal on entry just happens around the caret (scrollIntoView keeps it
-  // visible). Multi-cursor and doc boundaries fall through to native (no-ops).
-  const vgoal = new WeakMap<EditorView, number>();
-  function arrowStep(view: EditorView, dir: 1 | -1, extend: boolean): boolean {
+  // ↑/↓: native visual-line motion (wrapping and the pixel goal column are
+  // CodeMirror's), except that native motion leaps over block widgets — a move
+  // that would cross a rendered table/$$ block lands on its edge line instead
+  // (first line going down, last line going up), which reveals it raw. The
+  // goal column rides along, so the next press continues at the same x.
+  function vertical(view: EditorView, forward: boolean, extend: boolean): boolean {
     const { state } = view;
-    const sel = state.selection;
-    if (sel.ranges.length !== 1) return false;
-    const main = sel.main;
-    if (!extend && !main.empty) return false;
-    const line = state.doc.lineAt(main.head);
-    const next = line.number + dir;
-    if (next < 1 || next > state.doc.lines) return false;
-    const target = state.doc.line(next);
-    const col = vgoal.get(view) ?? main.head - line.from;
-    const head = Math.min(target.from + col, target.to);
+    const range = state.selection.main;
+    if (state.selection.ranges.length !== 1 || (!extend && !range.empty)) return false;
+    const next = view.moveVertically(range, forward);
+    let stop = -1;
+    state.field(previewField).deco.between(
+      Math.min(range.head, next.head),
+      Math.max(range.head, next.head),
+      (from, to, d) => {
+        if (!d.spec.block) return;
+        if (forward && from >= range.head && (stop < 0 || from < stop)) stop = from;
+        if (!forward && to <= range.head) stop = Math.max(stop, state.doc.lineAt(to).from);
+      },
+    );
+    const head = stop < 0 ? next.head : stop;
     view.dispatch({
-      selection: extend ? { anchor: main.anchor, head } : { anchor: head, head },
+      selection: extend
+        ? EditorSelection.range(range.anchor, head, next.goalColumn)
+        : EditorSelection.cursor(head, 0, undefined, next.goalColumn),
       scrollIntoView: true,
+      userEvent: 'select',
     });
-    vgoal.set(view, col);
-    return true;
-  }
-
-  // ←/→ adjust the carried indent: delegate to the same native commands the
-  // defaultKeymap binds, then either adopt the new column (the move stayed on
-  // its line) or keep the old indent (the move crossed a line boundary — it
-  // expressed no column intent, and short blob lines would otherwise reset it
-  // to 0). Re-set after the dispatch because the update listener wipes vgoal
-  // on every selection change.
-  function horizStep(view: EditorView, dir: 1 | -1): boolean {
-    const sel = view.state.selection;
-    if (sel.ranges.length !== 1 || !sel.main.empty) return false;
-    const lineNo = view.state.doc.lineAt(sel.main.head).number;
-    const col = vgoal.get(view);
-    const moved = dir === -1 ? cursorCharLeft(view) : cursorCharRight(view);
-    if (!moved) return false;
-    const head = view.state.selection.main.head;
-    const line = view.state.doc.lineAt(head);
-    vgoal.set(view, line.number === lineNo ? head - line.from : (col ?? head - line.from));
     return true;
   }
 
   return [
+    focusField,
+    pointerField,
+    EditorView.focusChangeEffect.of((_s, focusing) => setFocus.of(focusing)),
+    pointerWatch,
     Prec.highest(
       keymap.of([
-        { key: 'ArrowDown', run: (v) => arrowStep(v, 1, false) },
-        { key: 'ArrowUp', run: (v) => arrowStep(v, -1, false) },
-        { key: 'Shift-ArrowDown', run: (v) => arrowStep(v, 1, true) },
-        { key: 'Shift-ArrowUp', run: (v) => arrowStep(v, -1, true) },
-        { key: 'ArrowLeft', run: (v) => horizStep(v, -1) },
-        { key: 'ArrowRight', run: (v) => horizStep(v, 1) },
+        { key: 'ArrowDown', run: (v) => vertical(v, true, false) },
+        { key: 'ArrowUp', run: (v) => vertical(v, false, false) },
+        { key: 'Shift-ArrowDown', run: (v) => vertical(v, true, true) },
+        { key: 'Shift-ArrowUp', run: (v) => vertical(v, false, true) },
       ]),
     ),
-    // indent memory: any selection change that isn't arrowStep's/horizStep's
-    // own dispatch (click, typing) clears it — both re-set it right after
-    // their dispatch, so the carried indent survives their own moves
-    EditorView.updateListener.of((u) => {
-      if (u.selectionSet) vgoal.delete(view);
-    }),
     markdown({ codeLanguages: languages }),
-    focusField,
     previewField,
     EditorView.decorations.compute([previewField], (s) => s.field(previewField).deco),
     EditorView.atomicRanges.compute([previewField], (s) => () => s.field(previewField).atom),
     // ctrl/cmd+click on a link opens it (external → new tab, relative .md → in-app)
     EditorView.domEventHandlers({
-      mousedown(e, view) {
+      mousedown(e) {
         if (!(e.metaKey || e.ctrlKey)) return false;
         const el = (e.target as HTMLElement).closest?.('.cm-link') as HTMLElement | null;
         const href = el?.getAttribute('data-href');

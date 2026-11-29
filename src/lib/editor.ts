@@ -5,12 +5,11 @@
 import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { createPreview, focusToggle, type OpenLink } from './preview.ts';
+import { createPreview, type OpenLink } from './preview.ts';
 
 export type EditorHooks = {
   onOpenLink: OpenLink;
   onUpdate: (u: { docChanged: boolean; state: EditorState }) => void;
-  getView: () => EditorView | null; // for focus/blur; null while constructing
 };
 
 export function editorExtensions(hooks: EditorHooks): Extension[] {
@@ -20,15 +19,5 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     EditorView.lineWrapping,
     createPreview(hooks.onOpenLink),
     EditorView.updateListener.of(hooks.onUpdate),
-    EditorView.domEventHandlers({
-      focus: () => {
-        hooks.getView()?.dispatch({ effects: focusToggle.of(null) });
-        return false;
-      },
-      blur: () => {
-        hooks.getView()?.dispatch({ effects: focusToggle.of(null) });
-        return false;
-      },
-    }),
   ];
 }
