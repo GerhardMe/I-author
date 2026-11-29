@@ -422,7 +422,7 @@ migrations won't be undone by deploys.
 |---|---|---|
 | `IAUTHOR_WORKS_DIR` | `~/writing/works` | works root |
 | `IAUTHOR_SECRETS_FILE` | `./secrets/secrets.json` | secrets path |
-| `IAUTHOR_IDLE_LOCK` | `12h` | idle lock timeout (`30m`/`12h`/`1d` style) |
+| `IAUTHOR_IDLE_LOCK` | `1h` | idle lock timeout (`30m`/`12h`/`1d` style) |
 | `IAUTHOR_SECURE` | unset | force Secure cookies (`1`/`true`/`yes`/`on`; normally auto via `x-forwarded-proto`) |
 | `IAUTHOR_DOMAINS` | `localhost`,`[::1]` | build-time `security.allowedDomains` (deploy sets it) |
 | `IAUTHOR_LUALATEX` | `lualatex` | pdf compiler binary (flake puts it on PATH; read by `pdf.ts` directly, not `config.ts`) |
