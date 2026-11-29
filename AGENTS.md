@@ -78,7 +78,7 @@ src/lib/totp.ts      TOTP generate/verify + totpAt(secret, unixSeconds, digits)
 src/lib/auth/        secrets, pin (scrypt), device tokens (HMAC), idle lock, rate limit,
                      recovery codes
 src/lib/naming.ts    the filename grammar, defined once (parseName, slugify, naturalCompare,
-                     NOTES, MATTER); pure, imported by server and client bundles
+                     NOTES, PREFACE, isReserved, entryCompare); pure, imported by server and client bundles
 src/lib/works.ts     works tree: listWorks/readChapter/writeChapter/createEntry/renameEntry/
                      deleteEntry, safePath (traversal + symlink + dotfile protection),
                      display titles (Node.title: depth decides — Book/Part/Chapter, top level
@@ -259,7 +259,7 @@ WORKS_DIR (server: /home/server/writing/works)
   counted among books in Roman numerals, parts and chapters in Arabic), never its disk
   prefix: the prefix is order only, so a book prefixed `03_` that sits second prints
   "Book II". Counted over the whole sibling list, drafts included, so hiding drafts
-  never renumbers; notes.md and matter print bare and consume no number. Never infer a
+  never renumbers; notes.md and preface.md print bare and consume no number. Never infer a
   kind from a folder's shape — that mislabelled part-less books as Parts.
   Computed in `works.ts`, exposed as `Node.title` via `/api/tree`. Clicking a folder
   opens a fully expanded book-style index (TOC with dotted leaders), never an editor.
@@ -279,19 +279,21 @@ WORKS_DIR (server: /home/server/writing/works)
   **longest prefix**, not exact key: a moved folder changes the path of everything
   inside it while the map carries only the folder, and a missed draft would recreate
   its file at the old path on the next sync (`remapDrafts` walks the draft store).
-- **Special files** (in any non-top-level folder): `title.md` is a normal chapter with
-  no prefix — sorts alphabetically and is numbered by position like any chapter
-  (useful for work-in-progress; give it an `NN_` prefix via rename once it settles).
-  `notes.md` is folder material, never a chapter: it consumes no number and its content
-  is appended verbatim (rendered markdown) under the folder's index view. Top-level
-  `notes.md` would be a normal top-level md.
-- **Matter names** (`MATTER` in `naming.ts`, next to `NOTES`): front and back matter —
-  `front_matter`, `appendix`, `afterword`, `preface`, `foreword`, `epilogue`,
-  `acknowledgements`, `colophon`, `dedication`, `epigraph`, `prologue` — print bare
-  like a top-level entry and consume no number. An `NN_` prefix is allowed and orders
-  the file WITHOUT numbering it, so matter can sit between two books; unlike
-  `notes.md`, matter DOES compile into the book, as unnumbered front/back matter in
-  the contents.
+- **Special names are exactly two** (owner decision 2026-11-29: the matter list
+  and `title.md` were removed — everything else is "Chapter N", including an
+  epilogue or appendix). Both are reserved bare names (`isReserved` in
+  `naming.ts`): never prefixed, never numbered, skipped by renumbering, and kept
+  bare by create/rename/move (typing the name yields the bare file; a move never
+  gives them a slot).
+  - `notes.md` is folder material, never a chapter: its content is appended
+    verbatim (rendered markdown) under the folder's index view; hidden by the
+    drafts toggle; never compiled into the pdf.
+  - `preface.md` is the **scope preface**: the preface of whatever folder it
+    sits in (part, book, or work). It is a chapter that prints bare and is
+    always FIRST in its folder (`entryCompare`), so it opens the scope in the
+    tree, the folder index and the pdf without further special-casing. One per
+    folder by construction.
+  Top-level `notes.md`/`preface.md` would just be top-level entries (bare anyway).
 - **Sidebar toolbar is one button**: the drafts toggle ("drafts" + eye glyph,
   ◉ open / ◡ hidden, persisted in localStorage) hides drafts, notes, and empty
   directories from tree and indexes; folders whose children all vanish are dropped;
@@ -317,9 +319,9 @@ WORKS_DIR (server: /home/server/writing/works)
   state is remapped (`remapExpanded`) so the subtree stays open. Renaming a folder
   rewrites all descendant paths.
 - `createEntry` slugifies names (spaces → `_`, case preserved, a typed
-  `.md`/`.markdown` extension stripped — typing "notes.md" yields `01_notes.md`),
+  `.md`/`.markdown` extension stripped — typing "notes.md" yields bare `notes.md`, a reserved name),
   rejects duplicate slugs (case-insensitive, prefix-stripped), and auto-prefixes
-  `NN_` (next number; a user-typed leading `NN-`/`NN_` is kept). Parsers accept
+  non-reserved names `NN_` (next number; a user-typed leading `NN-`/`NN_` is kept). Parsers accept
   both `-` and `_` prefixes forever.
 - `safePath` rejects `..`, empty/hidden segments, and anything whose realpath escapes
   `WORKS_DIR`. Only `.md`/`.markdown` files are readable/writable; 512 KB cap; atomic
@@ -574,25 +576,6 @@ never commit/add/reset inside the works repo, that would pollute the undo histor
 keep last N; restore = clone the bundle → point `IAUTHOR_WORKS_DIR` at it.
 Concurrent reads are safe (git ref updates are atomic); a burst caught uncommitted
 rides the next snapshot.
-
-## Planned (owner request, not yet built): scope prefaces
-
-A preface file that can live on ANY level — a preface to a part, to a book, or
-to a whole work — acting as the preface of whatever folder it sits in. Sketch
-the owner gave: a `00_file.md`-style special name. Open design questions to
-settle BEFORE building (owner decides):
-
-- **Naming/marker**: `00_` cannot be the marker as-is — numeric prefixes are
-  app-managed and renumbered to `01…N` on every mutation, so a `00_` prefix
-  would not survive (`renumberDir` skips reserved bare names only). Either a
-  reserved bare name token (the MATTER way) or an explicit `00_` exception
-  carved out of the renumbering grammar — needs a decision.
-- **Relationship to MATTER**: `preface`/`foreword`/`prologue` already exist as
-  matter names (bare print, no number, compile as front matter). Decide what a
-  scope preface does differently — e.g. always first in its scope's pdf, shown
-  as preamble in the folder index, one per scope vs. many.
-- **Any level**: work, book, part — placement in the pdf contents (`pdf.ts`)
-  and in the folder index view (`showGroup`) must follow the depth.
 
 ## Deferred todo list
 

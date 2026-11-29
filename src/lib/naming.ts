@@ -59,24 +59,21 @@ export function slugify(name: string): string {
 // folder material appended to the folder's index view, never a chapter
 export const NOTES = /^notes\.md$/i;
 
-// front and back matter: presented bare like a top-level entry, never
-// numbered. An optional NN_ prefix orders the file WITHOUT giving it a
-// number, so matter can sit between two books. Compiled into the book
-// (unlike notes.md), as unnumbered front/back matter in the contents.
-const MATTER_NAMES =
-  'front_matter|appendix|afterword|preface|foreword|epilogue|acknowledgements|colophon|dedication|epigraph|prologue';
-export const MATTER = new RegExp(`^(?:\\d{1,4}[-_])?(${MATTER_NAMES})\\.md$`, 'i');
+// the scope preface: the preface of whatever folder it sits in (part, book,
+// work). Bare by name — never prefixed or numbered — and always first in its
+// folder (preface-first sort below), so it opens the scope in the index and
+// the pdf alike. The only chapter name with special presentation.
+export const PREFACE = /^preface\.md$/i;
 
-// the same names with no prefix: they keep no prefix at all, so renumbering
-// must skip them — only a PREFIXED matter file takes part in ordering
-const BARE_MATTER = new RegExp(`^(${MATTER_NAMES})\\.md$`, 'i');
-
-// the work-in-progress chapter: a normal chapter, unnumbered by name
-const WIP = /^title\.md$/i;
-
-// names the app never prefixes or numbers: folder material, the wip chapter,
-// and bare matter. They sort after prefixed entries (naturalCompare puts
-// digits first), so a bare file always reads as trailing material.
+// names the app never prefixes or numbers: folder material and the preface
 export function isReserved(name: string): boolean {
-  return NOTES.test(name) || WIP.test(name) || BARE_MATTER.test(name);
+  return NOTES.test(name) || PREFACE.test(name);
+}
+
+// directory order: the preface first, then naturalCompare
+export function entryCompare(a: string, b: string): number {
+  const pa = PREFACE.test(a);
+  const pb = PREFACE.test(b);
+  if (pa !== pb) return pa ? -1 : 1;
+  return naturalCompare(a, b);
 }

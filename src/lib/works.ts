@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { WORKS_DIR } from './config.ts';
-import { MATTER, isReserved, naturalCompare, NOTES, parseName, slugify } from './naming.ts';
+import { entryCompare, isReserved, naturalCompare, parseName, slugify } from './naming.ts';
 import { countWords } from './words.ts';
 
 // re-exported for a single import surface (API routes, tests)
@@ -61,7 +61,7 @@ function scan(absDir: string, relPrefix: string, inDraft: boolean): Node[] {
     entries = fs
       .readdirSync(absDir, { withFileTypes: true })
       .filter((e) => !e.name.startsWith('.') && (e.isDirectory() || MD.test(e.name)))
-      .sort((a, b) => naturalCompare(a.name, b.name));
+      .sort((a, b) => entryCompare(a.name, b.name));
   } catch {
     return [];
   }
@@ -122,7 +122,7 @@ function nextName(parentAbs: string, slug: string): string {
 // contain Parts (a book with none is still a book), anything deeper is a
 // Part, level 4 and below clamps to Part. Every md below the top level is a
 // chapter; top-level entries are presented bare, as are notes.md and the
-// reserved matter names.
+// scope preface.
 type Kind = 'book' | 'part' | 'chapter';
 
 const LABEL: Record<Kind, string> = {
@@ -163,7 +163,7 @@ function assignTitles(nodes: Node[], depth: number): void {
   // among same-kind siblings, so a book's label is "Book II" whenever it is
   // the second book, whatever its prefix says. Counted over the whole sibling
   // list, drafts included, so hiding drafts never renumbers anything — and
-  // notes.md and matter, which print bare, consume no number.
+  // notes.md and preface.md, which print bare, consume no number.
   const pos: Record<Kind, number> = { book: 0, part: 0, chapter: 0 };
   for (const n of nodes) {
     const parsed = parseName(n.name);
@@ -172,8 +172,8 @@ function assignTitles(nodes: Node[], depth: number): void {
       // top-level entries are presented bare, without label or number
       n.label = '';
       n.title = n.raw;
-    } else if (n.children === undefined && (NOTES.test(n.name) || MATTER.test(n.name))) {
-      // folder material and front/back matter: ordered by prefix, never numbered
+    } else if (n.children === undefined && isReserved(n.name)) {
+      // folder material and the scope preface: never numbered
       n.label = '';
       n.title = n.raw;
     } else {
@@ -210,7 +210,8 @@ export function createEntry(
     parentAbs = p;
   }
   if (findExisting(parentAbs, slug)) throw new Error('already exists');
-  const base = nextName(parentAbs, slug);
+  // reserved names (notes, preface) stay bare — a prefix would unreserve them
+  const base = kind === 'file' && isReserved(`${slug}.md`) ? slug : nextName(parentAbs, slug);
   const rel = `${parent === '' ? '' : `${parent}/`}${base}${kind === 'file' ? '.md' : ''}`;
   const abs = path.join(WORKS_DIR, rel);
   if (fs.existsSync(abs)) throw new Error('already exists');
@@ -398,9 +399,12 @@ export function moveEntry(
     if (fs.existsSync(pdf)) fs.renameSync(pdf, path.join(dstAbs, path.basename(pdf)));
   }
 
+  // a reserved name (notes, preface) takes no slot: its place is fixed by name
   const siblings = movableNames(dstAbs).filter((n) => n !== name);
-  const at = before && siblings.includes(before) ? siblings.indexOf(before) : siblings.length;
-  siblings.splice(at, 0, name);
+  if (!isReserved(name)) {
+    const at = before && siblings.includes(before) ? siblings.indexOf(before) : siblings.length;
+    siblings.splice(at, 0, name);
+  }
   Object.assign(renumbered, applyOrder(dstAbs, parent, siblings));
 
   if (src !== parent) {
@@ -429,6 +433,8 @@ function composeName(oldName: string, typed: string, isFile: boolean): string {
   const prefix = t.prefix !== null ? t.prefix : old.prefix;
   const draft = t.draft;
   const titleStem = t.stem.replace(/^draft_/, '');
+  // renaming to a reserved name (notes, preface) drops prefix and draft token
+  if (isFile && isReserved(`${titleStem}.md`)) return `${titleStem}.md`;
   return (
     `${prefix !== null ? `${String(prefix).padStart(2, '0')}_` : ''}` +
     `${draft ? 'draft_' : ''}${titleStem}${isFile ? '.md' : ''}`
