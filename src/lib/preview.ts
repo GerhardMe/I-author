@@ -11,6 +11,8 @@
 // - While a mouse button is down the reveal is FROZEN: CodeMirror maps every
 //   mousemove against the layout, so a reflow under the pointer turned click
 //   jitter into a jumped caret or a micro-selection. It thaws after mouseup.
+//   Exception: a press on a rendered formula reveals it at once and anchors the
+//   drag at the formula's start/end (mathPress) — selecting math means raw text.
 // Hidden ranges are NOT atomic (only the checkbox is): the cursor traverses raw
 // offsets. ↑/↓ are CodeMirror's native visual-line motion (wrapped lines step
 // row by row, the pixel column is kept), plus one guard: native motion leaps
@@ -88,7 +90,10 @@ const pointerWatch = ViewPlugin.fromClass(
   {
     eventHandlers: {
       mousedown(e) {
-        if (e.button === 0) this.view.dispatch({ effects: setPointer.of(true) });
+        // a press on a formula reveals at once (see mathPress) — not frozen
+        if (e.button === 0 && !(e.target as HTMLElement).closest?.(MATH_SEL)) {
+          this.view.dispatch({ effects: setPointer.of(true) });
+        }
       },
       keydown() {
         this.release(); // a lost mouseup must never leave the reveal frozen
@@ -100,11 +105,23 @@ const pointerWatch = ViewPlugin.fromClass(
 // ---------- widgets ----------
 type DecoRange = { from: number; to: number; value: Decoration };
 
+const MATH_SEL = '.cm-math-inline, .cm-math-block';
+
 // a click on a rendered widget puts the caret at `pos` (which reveals the raw
-// source there) instead of letting the browser place it
-function caretOnClick(el: HTMLElement, view: EditorView, pos: (e: MouseEvent) => number): void {
+// source there) instead of letting the browser place it. touchOnly: a real
+// mouse press is left to CodeMirror (mathPress), only a tap's synthetic
+// mousedown — which CodeMirror ignores — is handled here.
+function caretOnClick(
+  el: HTMLElement,
+  view: EditorView,
+  pos: (e: MouseEvent) => number,
+  touchOnly = false,
+): void {
+  let touchAt = 0;
+  if (touchOnly) el.addEventListener('touchstart', () => (touchAt = Date.now()), { passive: true });
   el.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
+    if (touchOnly && Date.now() - touchAt > 2000) return;
     e.preventDefault();
     const at = pos(e);
     view.dispatch({
@@ -263,14 +280,14 @@ class MathWidget extends WidgetType {
   eq(o: MathWidget): boolean {
     return o.src === this.src && o.display === this.display;
   }
-  ignoreEvent(): boolean {
-    return true; // the click reveals the raw math at its source start
+  ignoreEvent(e: Event): boolean {
+    return e.type !== 'mousedown'; // a mouse press is CodeMirror's: see mathPress
   }
   toDOM(view: EditorView): HTMLElement {
     const el = document.createElement(this.display ? 'div' : 'span');
     el.className = this.display ? 'cm-math-block' : 'cm-math-inline';
     el.innerHTML = this.html;
-    caretOnClick(el, view, () => view.posAtDOM(el));
+    caretOnClick(el, view, () => view.posAtDOM(el), true);
     return el;
   }
 }
@@ -629,9 +646,36 @@ export function createPreview(onOpenLink: OpenLink): Extension[] {
     return true;
   }
 
+  // a mouse press on a rendered formula: the caret goes to the formula's start
+  // (or its end, pressed on the right half), which reveals it raw at once;
+  // dragging then selects the raw text from there like any other text
+  const mathPress = EditorView.mouseSelectionStyle.of((view, e) => {
+    if (e.button !== 0 || e.shiftKey || e.detail > 1) return null;
+    const el = (e.target as HTMLElement).closest?.(MATH_SEL) as HTMLElement | null;
+    if (!el) return null;
+    const from = view.posAtDOM(el);
+    let to = -1;
+    view.state.field(previewField).deco.between(from, from, (f, t, d) => {
+      if (f === from && d.spec.widget instanceof MathWidget) to = t;
+    });
+    if (to < 0) return null;
+    const box = el.getBoundingClientRect(); // display math is centred: halves still match
+    let anchor = e.clientX > box.left + box.width / 2 ? to : from;
+    return {
+      get: (cur) =>
+        cur === e
+          ? EditorSelection.single(anchor)
+          : EditorSelection.single(anchor, view.posAtCoords({ x: cur.clientX, y: cur.clientY }, false)),
+      update: (u) => {
+        if (u.docChanged) anchor = u.changes.mapPos(anchor);
+      },
+    };
+  });
+
   return [
     focusField,
     pointerField,
+    mathPress,
     EditorView.focusChangeEffect.of((_s, focusing) => setFocus.of(focusing)),
     pointerWatch,
     Prec.highest(
