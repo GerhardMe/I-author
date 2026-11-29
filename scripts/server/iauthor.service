@@ -12,8 +12,8 @@
 # (pdf.ts) or node:
 #   RestrictNamespaces=   bwrap needs user/mount/pid/net namespaces
 #   ProtectKernelTunables=, ProtectKernelLogs=, ProtectProc=, ProcSubset=
-#                         they mask parts of /proc, and the kernel then refuses
-#                         the fresh /proc mount bwrap makes
+#                         untried; the sandbox no longer mounts /proc (the
+#                         kernel refused it here), so they may well work now
 #   MemoryDenyWriteExecute=  breaks node's JIT
 #   SystemCallFilter=     bwrap needs mount/pivot_root/unshare; leave off
 #                         rather than risk a half-working filter

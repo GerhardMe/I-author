@@ -364,7 +364,9 @@ async function runLatex(
 // does not stop that. So the compile sees only what it needs: the nix store
 // and system dirs read-only, the works dir and the fragment cache read-only,
 // the job dir and the font cache writable, no network, no home — the
-// secrets, the app code and the compile state stay out of reach.
+// secrets, the app code and the compile state stay out of reach. No /proc:
+// LuaTeX doesn't need it, and the hardened unit (ProtectHostname & co.
+// overmount parts of /proc) makes the kernel refuse a fresh proc mount.
 function sandboxArgs(jobDir: string): string[] {
   fs.mkdirSync(FRAG_DIR, { recursive: true });
   fs.mkdirSync(TEXMF_VAR, { recursive: true });
@@ -379,7 +381,6 @@ function sandboxArgs(jobDir: string): string[] {
     '--die-with-parent',
     '--new-session',
     ...ro,
-    '--proc', '/proc',
     '--dev', '/dev',
     '--tmpfs', '/tmp',
     '--ro-bind', works, works,
