@@ -626,14 +626,17 @@ export function createPreview(onOpenLink: OpenLink): Extension[] {
     const range = state.selection.main;
     if (state.selection.ranges.length !== 1 || (!extend && !range.empty)) return false;
     const next = view.moveVertically(range, forward);
+    // between() over-reports (it binary-searches range ends, which aren't
+    // sorted) — so every bound is checked here explicitly: only a block that
+    // lies between the start and the native target was actually crossed
     let stop = -1;
     state.field(previewField).deco.between(
       Math.min(range.head, next.head),
       Math.max(range.head, next.head),
       (from, to, d) => {
         if (!d.spec.block) return;
-        if (forward && from >= range.head && (stop < 0 || from < stop)) stop = from;
-        if (!forward && to <= range.head) stop = Math.max(stop, state.doc.lineAt(to).from);
+        if (forward && from >= range.head && from <= next.head && (stop < 0 || from < stop)) stop = from;
+        if (!forward && to <= range.head && to >= next.head) stop = Math.max(stop, state.doc.lineAt(to).from);
       },
     );
     const head = stop < 0 ? next.head : stop;
