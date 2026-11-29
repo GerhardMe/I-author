@@ -8,6 +8,9 @@ import { isSecure, json } from './lib/http.ts';
 
 const SETUP_PATHS = new Set(['/setup', '/api/setup']);
 const ALWAYS_PUBLIC = new Set(['/login', '/api/login', '/api/session', '/api/logout']);
+// requests the app makes on its own, not the author: they must not keep an
+// idle session alive (an open tab's commit stream reconnects by itself)
+const PASSIVE = new Set(['/api/events']);
 
 // on every response, guard answers included. No script-src (owner decision
 // 2026-11-29): framing, sniffing, referrers and HSTS only.
@@ -80,7 +83,7 @@ async function guard(ctx: APIContext, next: MiddlewareNext): Promise<Response> {
     return ctx.redirect('/login?locked=1');
   }
 
-  touch(token!);
+  if (!PASSIVE.has(p)) touch(token!);
 
   if (tokenExp(token) - Date.now() < DEVICE_TTL_MS / 2) {
     const { token: fresh } = createToken(secrets.sessionSecret, DEVICE_TTL_MS);

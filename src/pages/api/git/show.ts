@@ -4,7 +4,7 @@
 // escape the repo — the file may long be gone from the worktree.
 import type { APIRoute } from 'astro';
 import { gitShow, isMdPath, isSha } from '../../../lib/git.ts';
-import { json } from '../../../lib/http.ts';
+import { json, publicError } from '../../../lib/http.ts';
 
 export const GET: APIRoute = async (ctx) => {
   const sha = ctx.url.searchParams.get('sha');
@@ -14,6 +14,6 @@ export const GET: APIRoute = async (ctx) => {
     const content = await gitShow(sha, rel);
     return json(ctx, { content });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };

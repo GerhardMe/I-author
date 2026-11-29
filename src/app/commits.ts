@@ -4,6 +4,7 @@
 // server's current seq (no client action needed on it anymore: undo/redo
 // are pure native CodeMirror and never key off commits).
 import { refreshHistory } from './history.ts';
+import { checkSession } from './session.ts';
 
 export function openCommits(): void {
   const es = new EventSource('/api/events');
@@ -15,9 +16,12 @@ export function openCommits(): void {
       // a malformed event is skipped, the stream lives on
     }
   };
-  // a logged-out tab (401) closes the stream for good; a dropped connection
-  // retries automatically and re-baselines on reconnect
+  // a logged-out tab (401) closes the stream for good — and the server ends
+  // the stream when the session locks, so every drop asks whether the
+  // session is still there; a plain dropped connection retries by itself
+  // and re-baselines on reconnect
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) es.close();
+    void checkSession();
   };
 }

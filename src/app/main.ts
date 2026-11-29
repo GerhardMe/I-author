@@ -15,6 +15,7 @@ import { setNav, syncHideBtn } from './nav.ts';
 import { dismissHistory, historyOpen } from './history.ts';
 import { lastLongPressAt } from './gestures.ts';
 import { openCommits } from './commits.ts';
+import { watchSession } from './session.ts';
 
 // a click elsewhere closes the tree context menu — and while it is open,
 // that click ONLY closes: nothing behind the menu acts (a tree row must not
@@ -92,6 +93,7 @@ document.addEventListener('keydown', (e) => {
 export async function boot(): Promise<void> {
   void loadPdfStyles(); // the pdf menu fills in whenever the server answers
   openCommits(); // the commit stream: undo boundaries + live history view
+  watchSession(); // a tab returning after the idle lock goes to the login page
   syncHideBtn();
   // nav state: the tree is ALWAYS open on desktop at boot (a reload undoes
   // a close); mobile starts hidden — the pre-paint inline script already

@@ -9,7 +9,7 @@
 import type { APIRoute } from 'astro';
 import { flushAll } from '../../../lib/autosave.ts';
 import { gitOut, onMain, parseNameStatus, transaction, type GitChange } from '../../../lib/git.ts';
-import { json } from '../../../lib/http.ts';
+import { json, publicError } from '../../../lib/http.ts';
 
 export const POST: APIRoute = async (ctx) => {
   try {
@@ -31,6 +31,6 @@ export const POST: APIRoute = async (ctx) => {
     });
     return json(ctx, { ok: true, ...result });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };

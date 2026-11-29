@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { readChapter, writeChapter } from '../../lib/works.ts';
 import { markDirty } from '../../lib/autosave.ts';
-import { json } from '../../lib/http.ts';
+import { json, publicError } from '../../lib/http.ts';
 
 export const GET: APIRoute = async (ctx) => {
   try {
@@ -9,7 +9,7 @@ export const GET: APIRoute = async (ctx) => {
     const content = readChapter(rel);
     return json(ctx, { path: rel, content });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };
 
@@ -33,6 +33,6 @@ export const PUT: APIRoute = async (ctx) => {
     markDirty(body.path, body.content.length - oldLen);
     return json(ctx, { ok: true });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };

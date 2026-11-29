@@ -129,7 +129,7 @@ src/app/             the app shell's client modules (imported by ONE script in
                       loadTree, revealPath), editor.ts (CM lifecycle,
                       flushDraft/leavingFile, openLink),
                       sync.ts (the createSync instance + offline/online),
-                      commits.ts (the SSE commit stream: the live history
+                      session.ts (stale-tab session check), commits.ts (the SSE commit stream: the live history
                       view),
                      toc.ts (buildToc/showGroup/renderWelcomeIndex/openFile +
                      the tree click), gestures.ts (desktop DnD + the touch
@@ -237,7 +237,11 @@ deploy               # push main to GitHub + trigger the server's autodeploy
     (`journalctl -u iauthor`) — the IP is log-only, never a security input.
 - Idle lock is **in-memory** (`src/lib/auth/idle.ts`): a token with no entry counts as
   locked — so server restarts lock sessions (PIN re-entry, not full login). `POST /api/lock`
-  forces this.
+  forces this. Requests the app makes by itself never extend it: `/api/session` and
+  `/api/events` (middleware `PASSIVE`) don't `touch()`. The SSE stream re-checks the
+  cookie on every send/ping and closes on lock/logout/revoke. The tab checks
+  `/api/session` on becoming visible, on bfcache restore, on every SSE drop, and once a
+  minute while visible (`src/app/session.ts`) → login page, draft parked first.
 - **Pre-setup the app is OPEN** (owner decision, identical local/prod):
   with NO secrets file (ENOENT only — any other read/parse failure is a 503 on every
   request, never open: `loadSecrets` throws, the middleware refuses) the middleware passes everything — pages, APIs, and `/setup`
@@ -253,6 +257,10 @@ deploy               # push main to GitHub + trigger the server's autodeploy
   runs lualatex under bubblewrap (`sandboxArgs`): no network, no home; works dir +
   fragment cache read-only, job dir + font cache (`.texbuild/texmf-var`) writable.
   Never call lualatex outside it.
+- Routes answer errors via `publicError(e)` (http.ts): app-chosen messages pass,
+  system/child-process errors (they carry `code` + server paths/stderr) are logged and
+  answered `not found`/`server error`.
+- `/api/logout` is public but only a VALID session triggers its flush + revoke.
 - Middleware rules: `/api/session` and `/api/logout` always pass; `/api/login` passes
   (rate-limited inside); everything else needs a valid, non-idle-locked cookie
   (skipped entirely pre-setup, see above). API requests get JSON 401s; pages get

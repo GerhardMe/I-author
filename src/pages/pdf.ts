@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import type { APIRoute } from 'astro';
 import { ensurePdf } from '../lib/pdf.ts';
-import { NotFoundError } from '../lib/http.ts';
+import { NotFoundError, publicError } from '../lib/http.ts';
 
 export const GET: APIRoute = async (ctx) => {
   const rel = ctx.url.searchParams.get('path') ?? '';
@@ -24,7 +24,7 @@ export const GET: APIRoute = async (ctx) => {
       },
     });
   } catch (e) {
-    const msg = (e as Error).message;
+    const msg = publicError(e);
     const status = e instanceof NotFoundError ? 404 : 500;
     // direct visits need a readable page; the client's fetch flow alerts on
     // this same text
@@ -35,7 +35,7 @@ export const GET: APIRoute = async (ctx) => {
           /[&<>]/g,
           (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!,
         )}</pre></body>`,
-      { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-iauthor-error': msg.slice(0, 800) } },
+      { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-iauthor-error': msg.replace(/[^\x20-\x7e]+/g, ' ').slice(0, 800) } },
     );
   }
 };

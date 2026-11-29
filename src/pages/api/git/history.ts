@@ -7,7 +7,7 @@
 import type { APIRoute } from 'astro';
 import { flushAll } from '../../../lib/autosave.ts';
 import { gitOut, onMain } from '../../../lib/git.ts';
-import { json } from '../../../lib/http.ts';
+import { json, publicError } from '../../../lib/http.ts';
 
 const MAX_COMMITS = 200;
 
@@ -87,6 +87,6 @@ export const GET: APIRoute = async (ctx) => {
     }
     return json(ctx, { head, onMain: onMainRef, commits, root });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };

@@ -29,3 +29,14 @@ export function clientIp(ctx: APIContext): string {
     return 'unknown';
   }
 }
+
+// the error text a route may send back. App errors (thrown with a chosen
+// message: 'already exists', 'invalid path', a latex log tail) pass through;
+// system and child-process errors carry a `code` and with it absolute server
+// paths or git's stderr — those are logged in full and answered generically.
+export function publicError(e: unknown): string {
+  const err = e as NodeJS.ErrnoException;
+  if (err?.code === undefined) return err?.message ?? 'error';
+  console.error(err);
+  return err.code === 'ENOENT' ? 'not found' : 'server error';
+}

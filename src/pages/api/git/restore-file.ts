@@ -7,7 +7,7 @@ import type { APIRoute } from 'astro';
 import { flushAll } from '../../../lib/autosave.ts';
 import { commit, gitShow, isMdPath, isSha } from '../../../lib/git.ts';
 import { restoreChapter } from '../../../lib/works.ts';
-import { json } from '../../../lib/http.ts';
+import { json, publicError } from '../../../lib/http.ts';
 
 export const POST: APIRoute = async (ctx) => {
   const body = (await ctx.request.json().catch(() => null)) as
@@ -22,6 +22,6 @@ export const POST: APIRoute = async (ctx) => {
     await commit(body.path);
     return json(ctx, { ok: true, changed: [body.path], map: {} });
   } catch (e) {
-    return json(ctx, { error: (e as Error).message }, 400);
+    return json(ctx, { error: publicError(e) }, 400);
   }
 };

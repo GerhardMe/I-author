@@ -4,7 +4,7 @@
 // Hashing only, no LaTeX — cheap enough to poll while a compile runs.
 import type { APIRoute } from 'astro';
 import { pdfPlan } from '../../lib/pdf.ts';
-import { NotFoundError, json } from '../../lib/http.ts';
+import { NotFoundError, json, publicError } from '../../lib/http.ts';
 
 export const GET: APIRoute = async (ctx) => {
   const rel = ctx.url.searchParams.get('path') ?? '';
@@ -14,6 +14,6 @@ export const GET: APIRoute = async (ctx) => {
     return json(ctx, pdfPlan(rel, preset, includeDrafts));
   } catch (e) {
     const status = e instanceof NotFoundError ? 404 : 500;
-    return json(ctx, { error: (e as Error).message }, status);
+    return json(ctx, { error: publicError(e) }, status);
   }
 };
