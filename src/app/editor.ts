@@ -10,7 +10,7 @@ import { EditorView } from '@codemirror/view';
 import { loadDraft, saveDraft, dropDraft } from '../lib/sync.ts';
 import { editorExtensions } from '../lib/editor.ts';
 import { byPath, currentFile, setCurrentFile, setCurrentGroup, setSelected, showCounter } from './state.ts';
-import { editorHost, undoBtn, redoBtn } from './dom.ts';
+import { doc, editorHost, mainEl, undoBtn, redoBtn } from './dom.ts';
 import {
   refreshRowStatus,
   renderTree,
@@ -99,6 +99,23 @@ export function destroyEditor(): void {
 export function dirty(): boolean {
   return !!editor && !!currentFile && sync.ahead(editor.state.doc.toString());
 }
+
+// a press in the margin beside the field (outside CodeMirror) puts the caret
+// on the visual line at that height: right of the text → its end, left →
+// its start. Shift extends the selection like an in-text shift+click.
+mainEl.addEventListener('mousedown', (e) => {
+  if (!editor || doc.hidden || e.button !== 0) return;
+  const t = e.target as HTMLElement;
+  if (t.closest('.cm-editor, .doc-head, button, input')) return;
+  const box = editor.contentDOM.getBoundingClientRect();
+  if (e.clientY < box.top || e.clientY > box.bottom) return;
+  const x = e.clientX >= box.right ? box.right - 1 : box.left + 1;
+  const pos = editor.posAtCoords({ x, y: e.clientY }, false);
+  e.preventDefault();
+  const anchor = e.shiftKey ? editor.state.selection.main.anchor : pos;
+  editor.dispatch({ selection: { anchor, head: pos }, scrollIntoView: false });
+  editor.focus();
+});
 
 // flush + push before leaving a file (tree switch, delete)
 export async function leavingFile(): Promise<void> {
