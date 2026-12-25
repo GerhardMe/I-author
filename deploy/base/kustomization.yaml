@@ -1,0 +1,5 @@
+# How the app runs, the same everywhere. What differs from place to place is in ../overlays.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - app.yaml

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Builds what is committed, puts the images in Forgejo, and sets the new version. Flux does the rest.
+# By hand on the lab, until Forgejo can build by itself.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -z "$(git status --porcelain)" ] || { echo "Commit first."; exit 1; }
+tag=$(git rev-parse --short=12 HEAD)
+podman() { nix shell nixpkgs#podman -c podman "$@"; }
+image() { # name, folder
+  podman build -t "forge:3000/gerhard/$1:$tag" "$2"
+  podman push --tls-verify=false "forge:3000/gerhard/$1:$tag"
+}
+image i-author .
+sed -i "s/newTag: .*/newTag: $tag/" deploy/overlays/lab/kustomization.yaml
+git commit -qam "lab: version $tag"
+git push origin HEAD:main
+echo "Version $tag is on its way: kubectl get pods -A -w"

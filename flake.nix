@@ -8,14 +8,12 @@
 
   outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
-      let pkgs = nixpkgs.legacyPackages.${system}; in
-      {
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
+      let
+        pkgs = nixpkgs.legacyPackages.${system};
+        # what the app needs when it runs: in the dev shell, and in the image (Dockerfile)
+        runtime = with pkgs; [
             nodejs_22
-            pnpm
             git
-            rclone
             # pdf.ts runs lualatex inside a bubblewrap sandbox
             bubblewrap
             # PDF compilation: lualatex + the markdown package (+ house style
@@ -43,7 +41,16 @@
                 fancyhdr
                 ;
             })
-          ];
+        ];
+      in
+      {
+        packages.runtime = pkgs.buildEnv {
+          name = "iauthor-runtime";
+          paths = runtime ++ [ pkgs.bashInteractive pkgs.coreutils ];
+          pathsToLink = [ "/bin" ];
+        };
+        devShells.default = pkgs.mkShell {
+          packages = runtime ++ [ pkgs.pnpm pkgs.rclone ];
           shellHook = ''
             export PATH="$PWD/scripts:$PATH"
             echo "Iauthor dev shell"

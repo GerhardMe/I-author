@@ -1,0 +1,54 @@
+# One process with everything: pages, API and PDFs. The texts (with their git history) and the login secrets are on the disk "data",
+# which belongs to the slot and not to this repo.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  replicas: 1 # one writer: it commits to git, and remembers who is logged in
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: app }
+  template:
+    metadata:
+      labels: { app: app }
+    spec:
+      automountServiceAccountToken: false
+      hostUsers: false # root in the pod would be nobody outside it
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: Localhost, localhostProfile: sandbox.json } # lets it build the sandbox LaTeX runs in (lab-k8s/nixos/seccomp.nix)
+      containers:
+        - name: app
+          image: app
+          ports: [{ containerPort: 8080 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 128Mi }
+            limits: { cpu: "2", memory: 2Gi } # LaTeX
+          readinessProbe:
+            httpGet: { path: /login, port: 8080 }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tex, mountPath: /app/.texbuild }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: data }
+        - name: tex # finished pieces of PDFs. Can always be made again
+          emptyDir: { sizeLimit: 1Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 200Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+spec:
+  selector: { app: app }
+  ports: [{ port: 80, targetPort: 8080 }]
