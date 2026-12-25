@@ -6,4 +6,4 @@ resources:
 images:
   - name: app
     newName: forge:3000/gerhard/i-author
-    newTag: none
+    newTag: 7cc916d363c1
