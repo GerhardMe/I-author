@@ -427,6 +427,10 @@ migrations won't be undone by deploys.
 - Login page ships all fields visible in HTML; the locked path hides the 2FA group via
   JS. Do not "unhide later" — there is no unhide step, only hide paths. (This exact bug
   shipped twice.)
+- In a container node is PID 1, and PID 1 ignores a SIGTERM that has no listener: the
+  pod then hangs until Kubernetes kills it (30s), and it held up the lab's shutdown.
+  The listener is autosave.ts's flush, so `middleware.ts` imports that module — it
+  must be loaded by the first request, not by the first API hit.
 - Never commit secrets or the `.env`.
 
 ## Invariants from shipped work (owner decisions — do not relitigate)

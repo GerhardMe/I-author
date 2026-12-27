@@ -5,6 +5,11 @@ import { createToken, tokenExp, verifyToken } from './lib/auth/device.ts';
 import { isIdleLocked, touch } from './lib/auth/idle.ts';
 import { loadSecrets } from './lib/auth/secrets.ts';
 import { isSecure, json } from './lib/http.ts';
+// for its side effect: the SIGTERM flush is registered from the first request
+// on (in Kubernetes the readiness probe, seconds after start), not from the
+// first API hit. As PID 1 in a container, node ignores a SIGTERM nobody
+// listens for — the pod then hangs until it is killed.
+import './lib/autosave.ts';
 
 const SETUP_PATHS = new Set(['/setup', '/api/setup']);
 const ALWAYS_PUBLIC = new Set(['/login', '/api/login', '/api/session', '/api/logout']);

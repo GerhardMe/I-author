@@ -52,7 +52,8 @@ export async function flushAll(): Promise<boolean> {
 }
 
 // boot: INIT for a fresh repo (post-wipe), recovered for a dirty worktree.
-// Runs at the module's first import — the first API hit after a start.
+// Runs at the module's first import — the first request after a start
+// (the middleware imports this module).
 async function boot(): Promise<void> {
   try {
     await ensureRepo();
