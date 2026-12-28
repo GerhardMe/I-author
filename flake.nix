@@ -56,7 +56,7 @@
             echo "Iauthor dev shell"
             echo "  run        dev server on :4321"
             echo "  build      production build"
-            echo "  deploy     build + sync to VPS + health check"
+            echo "  deploy     push main; Forgejo builds it and puts it live"
             echo "  lualatex   pdf compiler (texlive, on PATH)"
           '';
         };

@@ -1,25 +1,12 @@
 #!/usr/bin/env bash
-# Deploy Iauthor: push the repo to GitHub, then trigger the server's
-# autodeploy service (the /server repo's pull-based dispatcher, which runs
-# scripts/server/redeploy.sh in this repo — pull, build, restart, health
-# check). Use the autodeploy.timer for routine deploys; this script only
-# skips the wait.
+# Deploy Iauthor: push main to Forgejo on the lab, which builds it and puts it live (.forgejo/workflows/deploy.yaml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-ROOT=${IAUTHOR_ROOT:-serverRoot}
-
-say() { printf '\n==> %s\n' "$*"; }
 
 if [ -n "$(git status --porcelain)" ]; then
   echo 'working tree is dirty; commit first' >&2
   exit 1
 fi
 
-say "push to github"
 git push origin main
-
-say "trigger autodeploy on the server"
-ssh "$ROOT" 'systemctl start autodeploy.service'
-
-say "deploy queued — watch it: ssh $ROOT journalctl -u autodeploy.service -f"
+echo 'Follow the build: http://forge:3000/gerhard/i-author/actions'

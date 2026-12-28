@@ -1,0 +1,15 @@
+# Every push to main goes live by itself: Forgejo builds the image in the lab's cluster, and Flux puts the new version in place.
+# The commands are in lab-k8s, platform/builds/image/bin.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # the button "Run workflow" under Actions in Forgejo
+jobs:
+  deploy:
+    runs-on: lab
+    steps:
+      - run: fetch-code
+      - run: build-image .
+      - run: go-live
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}

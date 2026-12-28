@@ -1,4 +1,4 @@
-# Private on the lab, for trying things. The versions are set by ../../release.
+# The live site, on the lab. The version is only right on the branch "live": Forgejo sets it there when it has built a push to main.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -6,4 +6,4 @@ resources:
 images:
   - name: app
     newName: forge:3000/gerhard/i-author
-    newTag: 7cc916d363c1
+    newTag: set-by-forgejo

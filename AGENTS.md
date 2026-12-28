@@ -10,7 +10,7 @@ invariants that are still in force.
 **I author** (project/package name: `iauthor`, display name always written "I author")
 is a private, single-user markdown writing webapp. The owner writes books/poems on
 holiday trips from laptop (or phone, bare minimum). Markdown files live in a plain
-directory on their VPS; the webapp is the only interface.
+directory on their server; the webapp is the only interface.
 
 Non-goals: multi-user, collaboration, databases, heavy frameworks, features beyond
 the plan. If a change adds complexity, it needs a good reason.
@@ -189,7 +189,7 @@ run                  # astro dev on :4321 (foreground)
 dev                  # detached test server on :4321, all interfaces; idempotent,
                      # log /tmp/iauthor-dev.log — THIS is the owner's test env
 build                # production build — the agent NEVER runs it (deploy does)
-deploy               # push main to GitHub + trigger the server's autodeploy
+deploy               # push main to Forgejo, which builds it and puts it live
                      # (see §Deployment) — ONLY on request
 ```
 
@@ -273,7 +273,7 @@ deploy               # push main to GitHub + trigger the server's autodeploy
 ## Data & naming
 
 ```
-WORKS_DIR (server: /home/server/writing/works)
+WORKS_DIR (server: /data/works)
   01_my_novel/                work (folder)
     01_book_one/              book (folder)
       01_part_one/            part (folder)
@@ -381,41 +381,17 @@ Any rename/migration of existing files must go through `git.commit(...)` in the 
 dir. The works dir lives outside the app dir and is never touched by deploy/rsync, so
 migrations won't be undone by deploys.
 
-## Deployment (VPS)
+## Deployment (the lab)
 
-- Repo: `github.com:GerhardMe/I-author` (origin `main`). The server is a plain
-  git clone — the repo plus its flake is the whole install.
-- SSH aliases: `server` (user `server`) and `serverRoot` (root). Debian 13, Nix
-  (multi-user) provides the runtime — node, git, and lualatex all come from this
-  repo's flake via `scripts/serve`; nothing hand-installed. Flakes are enabled in
-  `/etc/nix/nix.conf` (`extra-experimental-features = nix-command flakes`).
-- App: `/home/server/iauthor` (git clone). Works: `/home/server/writing/works`
-  (owner `server`, lives outside the repo — never cloned/pushed; its `.gitignore`
-  ignores `*.pdf`).
-- systemd unit: source of truth is `scripts/server/iauthor.service` (installed by hand
-  as root to `/etc/systemd/system/` — the header says how). User `server`,
-  `127.0.0.1:4322`, hardened: empty /home except the app (ro) + works, secrets,
-  `.texbuild` (rw); its header lists the directives deliberately left out because
-  they break bubblewrap or node.
-  Caddy: served by **Docker** from the `/home/server/server` infra repo
-  (`write.gerhard.page → 127.0.0.1:4322`, auto-TLS; A record → 158.220.109.206).
-- **Deployment is pull-based** (2026-10-20, replacing the push-and-ssh deploy): a
-  systemd timer in the server repo (`autodeploy.timer`, every 10 min) runs
-  `deploy/deploy.sh`, which fetches each repo and, on new commits, calls that
-  repo's own hook — for Iauthor `scripts/server/redeploy.sh` (pull → `pnpm
-  install --frozen-lockfile` inside `nix develop` → build with
-  `IAUTHOR_DOMAINS=write.gerhard.page`, keeping `dist.old` for rollback →
-  restart → health check). `git push` is enough; the server picks it up within
-  ~10 minutes. `scripts/deploy` = dirty-tree check + push + `systemctl start
-  autodeploy.service` (skips the wait only). Do not hand-roll SSH deploy
-  steps; that's how things broke before. **`IAUTHOR_DOMAINS` must be set at
-  build time in every build path** — without it Astro's CSRF origin check
-  403s every POST to write.gerhard.page. One-time server setup: install Nix
-  (multi-user daemon) + enable flakes, install Docker + the server repo
-  (compose: Caddy etc.), clone the repo (deploy key `GerhardMe/gerhard.page`),
-  restore `secrets/` into the clone, run deploy once to build the `.gcroot`
-  (pins the closure so `nix store gc` can't break the service), point the
-  unit at `scripts/serve`.
+- Repo: `ssh://forgejo@forge:2222/gerhard/i-author.git` in Forgejo on the lab. GitHub (`GerhardMe/I-author`) gets a copy of
+  `main` at every push.
+- **A push to `main` goes live by itself** (2026-12-28, replacing the VPS): Forgejo builds the image (`Dockerfile`,
+  `.forgejo/workflows/deploy.yaml`) and writes the version to the branch `live`, which the lab's cluster follows
+  (`deploy/`). Never touch `live`. Follow a build under "Actions" in Forgejo. To go back: `git revert` and push.
+- Works are in `/data/works` and secrets in `/data/secrets`, on a disk of their own that no new version touches. A new version
+  restarts the app, which locks sessions (PIN re-entry).
+- **`IAUTHOR_DOMAINS` must be set at build time**, in the `Dockerfile` — without it Astro's CSRF origin check 403s every POST
+  to write.gerhard.page.
 
 ## Environment variables
 
